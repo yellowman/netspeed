@@ -169,9 +169,9 @@ is the baseline palette; changes must preserve the small, ordered hierarchy:
 
 | Token | Standard dark | Observatory dark | Light | Use |
 | --- | --- | --- | --- | --- |
-| Page | `#111317` | `#090e15` | `#ffffff` | Charcoal canvas / cooler blue-black canvas |
-| Surface 1 | `#181c22` | `#0e1620` | `#f6f8fa` | Quiet grouping or neutral controls |
-| Surface 2 | `#202630` | `#111c29` | `#eef2f6` | Result material or evidence grouping |
+| Page | `#080e1a` | `#090e15` | `#ffffff` | Navy canvas / cooler blue-black canvas |
+| Surface 1 | `#0f192a` | `#0e1620` | `#f6f8fa` | Quiet grouping or neutral controls |
+| Surface 2 | `#162337` | `#111c29` | `#eef2f6` | Result material or evidence grouping |
 | Surface 3 | `#283240` | `#172536` | `#e8edf3` | Exceptional elevation or active context |
 
 These are available levels, not a requirement to use all four on every screen.
@@ -190,23 +190,14 @@ rather than running edge-to-edge everywhere.
 
 ### Color and effects
 
-Use one cool-blue product accent family for Standard and Observatory. The shared
-palette uses `#2363ce` on light surfaces and `#80adf6` on dark surfaces. Related
-blue-to-cyan trace treatments belong to this family, not new category palettes.
-Observatory may use a restrained ice-cyan focus accent for active evidence and
-measurement selection; it is not a new per-metric color or a success indicator.
-Green, amber, and red communicate success, warning, and failure, respectively;
-their shades must remain readable against the selected surface.
+Standard uses cyan for the download arrow and violet for the upload
+arrow, with the same hues on the corresponding traces. Keep text labels,
+arrow directions, and numeric values legible in monochrome. Other measurement
+icons share a blue accent. Observatory uses ice cyan to identify the selected
+measurement. Reserve green, amber, and red for status, warnings, and failures.
 
-Color carries state, not the identity of every metric. Do not assign blue to
-download, purple to upload, green to latency, orange to jitter, and pink to loss.
-Differentiate chart series with labels, line styles, or restrained related hues.
-State must also be expressed in text or symbols, never by color alone.
-
-Flat fills are the default. Standard's primary Run control is the sole button
-exception: deep blue with a subtle top-to-bottom tonal shift. No purple, shiny
-gloss, rainbow borders, glowing cards, fluorescent fill bars, or large colored
-shadows. Other controls remain flat.
+Standard's start dial has a thin gradient rim. Keep other buttons flat and
+give the primary action a high-contrast label.
 
 Subtraction does not mean visual neutrality. Each presentation must have a
 deliberate material identity. Controlled gradients, lighting, translucency,
@@ -247,7 +238,7 @@ must work in idle, running, completed, unavailable, failed, light/dark, and
 reduced-motion states. Lighting is not a success indicator; contrast, labels,
 and focus must remain readable with effects removed.
 
-Standard uses 8 px radii for necessary containing surfaces. Observatory's
+Standard uses a circular start control and a 14 px radius for the results panel. Observatory's
 measurement and inspection regions may use square or 2 px edges. Both share
 6 px button and 5 px small-control radii. Do not add capsule or pill shapes as
 decoration. Phosphor has square geometry and no container shadows.
@@ -348,34 +339,24 @@ Do not recompute a different headline merely to fit a presentation.
 Standard is the default and the fastest path to understanding the connection.
 Its character is soft, spacious, broad, and precisely aligned: a modern network
 appliance with the typography and proportion of a premium product interface.
-Deep charcoal and near-white themes use the same hierarchy and spacing.
+Dark navy and near-white themes use the same hierarchy and spacing.
 
-Standard should possess a recognizable visual signature: subtle depth,
-restrained blue illumination, premium typography, and carefully layered
-surfaces. It must not reduce to flat rectangles on a dark background. It should
-look expensive because the composition and material are coherent, not because
-effects compete for attention.
+Before a test, give the circular **Run test** control the most space.
+Use a static line pattern behind it, separate from plotted data. Show the
+client network and test server together, with empty readings marked by a dash.
+Keep the empty figures and result actions out of the initial view. The footer
+provides access to methodology and the full evidence workspace.
 
-Use the horizontal results header, dominant download/upload readings, quieter
-latency/jitter/loss, one action/progress region, and technical figures below.
-Put context in a subdued line rather than separate network-identity cards.
-Keep the six-section evidence workspace collapsed initially. It must remain
-obvious how to reach exact samples and verification details.
+During a run, show the active stage and the percentage of stages finished
+in the dial. Show sample counts as the engine reports them. The dial measures
+progress through the stages, so it carries no speed or time units.
 
-Compose the top roughly 35–40% of a typical desktop view as one designed region,
-not a rigid viewport-height requirement. Download and upload each receive about
-30% of the horizontal composition and latency about 20%; remaining space is
-gutters and breathing room. Jitter and loss sit compactly beneath latency,
-not in equal-weight fourth and fifth boxes. Reflow deliberately on small screens.
-
-Treat the entire result region as one material, not five cards. Soft lighting
-behind the headline numbers and a subtle shadow beneath the result/action
-surface establish depth without drawing new boxes around each reading. One
-signature 2 px horizontal measurement/status line ties that region together:
-mostly neutral, with a blue progress segment and a small moving leading edge
-only during a run. Completion settles quietly into a static line with a labeled
-outcome. Do not label a partial or failed run successful merely because
-measurement has stopped.
+On completion, failure, or opening a shared result, replace the large dial with
+a compact action row. Show the outcome, time when known, and available export
+and sharing actions. Keep the five readings together, with extra width for
+download and upload. At narrow widths, put latency, jitter, and loss on a
+second row. Separate the readings from the connection paths with a thin
+progress line. A failed run retains its partial evidence and failure reason.
 
 For completed results, add a quiet monospace measurement-signature row using
 only supported observations, for example:

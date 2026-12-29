@@ -241,7 +241,7 @@ try {
     }
     for (const variant of ['standard', 'alternate', 'phosphor']) {
         const loaded = devtools.waitFor('Page.loadEventFired');
-        await evaluate(devtools, `document.querySelector('.app-footer [data-interface-link="${variant}"]').click()`, 'switch shared presentation');
+        await evaluate(devtools, `document.querySelector('nav[aria-label="Presentation"] [data-interface-link="${variant}"]').click()`, 'switch shared presentation');
         await loaded; await waitForApplication(devtools);
         await evaluate(devtools, `(() => { if (!location.search.includes('r=') || document.querySelector('#downloadSpeed').textContent !== '486.7') throw new Error('presentation switch lost shared result'); })()`, 'shared presentation roundtrip');
     }

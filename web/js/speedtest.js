@@ -1953,6 +1953,9 @@ const SpeedTest = (function() {
         const windowSamples = [];
         const loadedSamples = [];
         for (let windowIndex = 0; windowIndex < plan.windows; windowIndex++) {
+            // Pause between windows so each timed sample stays contiguous.
+            while (isPaused) await sleep(100);
+            if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
             const measurement = await runThroughputWindow(
                 direction,
                 plan,
@@ -3162,6 +3165,8 @@ const SpeedTest = (function() {
 
             // Run packet loss test. An unsupported packet frame is an explicit
             // unavailable outcome, not a successful stage and not measured zero.
+            while (isPaused) await sleep(100);
+            if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
             emitStageChange('packet-loss', 'running');
             if (callbacks.onProgress) callbacks.onProgress('packet-loss', 0);
             const packetResult = await runPacketLossTest();

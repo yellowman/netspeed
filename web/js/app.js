@@ -194,6 +194,7 @@
         });
 
         // Learn more modal
+        document.querySelector('#aboutTest')?.addEventListener('click', () => openModal('learnMoreModal'));
         elements.learnMoreBtn?.addEventListener('click', () => openModal('learnMoreModal'));
         elements.modalClose?.addEventListener('click', closeModals);
         elements.learnMoreModal?.querySelector('.modal-backdrop')?.addEventListener('click', closeModals);
@@ -251,7 +252,7 @@
     function setupTheme() {
         const savedTheme = localStorage.getItem('theme');
         const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const theme = savedTheme || (prefersDark ? 'dark' : 'light');
+        const theme = savedTheme || (document.body.dataset.interface === 'standard' || prefersDark ? 'dark' : 'light');
 
         document.documentElement.setAttribute('data-theme', theme);
         updateThemeIcon(theme);
@@ -273,6 +274,11 @@
      * Update theme toggle icon
      */
     function updateThemeIcon(theme) {
+        if (elements.themeToggle) {
+            const label = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+            elements.themeToggle.title = label;
+            elements.themeToggle.setAttribute('aria-label', label);
+        }
         const icon = elements.themeToggle?.querySelector('.theme-icon');
         if (icon) {
             icon.textContent = theme === 'dark' ? 'Dark' : 'Light';
@@ -312,6 +318,12 @@
 
             updateServerInfo();
         } catch (err) {
+            if (!state.meta && !state.isRunning) {
+                elements.progressStatus.classList.add('offline');
+                elements.serverLocation.textContent = 'Unavailable';
+                elements.clientNetwork.textContent = 'Unavailable';
+                elements.progressStatus.textContent = 'Could not reach the test server';
+            }
             console.error('Failed to load initial data:', err);
         }
     }
@@ -323,6 +335,9 @@
         if (state.isRunning) return;
 
         state.isRunning = true;
+        elements.progressStatus.classList.remove('offline');
+        state.isPaused = false;
+        elements.pauseButton.textContent = 'Pause';
         state.testStartTime = Date.now();
         state.timingWarningShown = false;
         state.timingFallbackCount = 0;
@@ -410,6 +425,9 @@
         state.httpTransport = null;
         updateTransportEvidence(null);
         const ph = '<span class="placeholder" aria-label="Not measured">—</span>';
+        for (const el of [elements.downloadValue, elements.uploadValue, elements.latencyValue, elements.jitterValue, elements.packetLossValue]) {
+            el?.classList.remove('metric-unavailable', 'error');
+        }
         if (elements.downloadValue) elements.downloadValue.innerHTML = ph;
         if (elements.uploadValue) elements.uploadValue.innerHTML = ph;
         if (elements.downloadUnit) elements.downloadUnit.textContent = 'Mbps';
@@ -605,7 +623,7 @@
             'download': 'Testing download speed...',
             'upload': 'Testing upload speed...',
             'loaded-latency': 'Measuring loaded latency...',
-            'packet-loss': 'Packet Loss Test (0/1000)'
+            'packet-loss': 'Connecting to TURN…'
         };
 
         if (elements.progressText) {
@@ -617,6 +635,8 @@
             elements.progressStatus.textContent = progressLabels[stage] || 'Running tests...';
         }
 
+        // A relay session has a fixed lifetime and a timed packet sequence.
+        if (stage === 'packet-loss') elements.pauseButton.disabled = true;
         // Reset the progress bar when packet-loss testing starts.
         if (elements.progressFill && stage === 'packet-loss') {
             elements.progressFill.style.width = '0%';
@@ -800,7 +820,9 @@
 
         // Update main status text with packet loss progress
         if (elements.progressStatus) {
-            elements.progressStatus.textContent = `Packet Loss Test (${sent}/${total})`;
+            elements.progressStatus.textContent = sent === total
+                ? 'Waiting for acknowledgements…'
+                : `Testing packet delivery (${sent}/${total})`;
         }
 
         // Show progress as sent/total in badge
@@ -844,7 +866,7 @@
         }
 
         if (elements.jitterValue) {
-            elements.jitterValue.textContent = Number.isFinite(summary.jitterMs) ? summary.jitterMs.toFixed(1) : 'Not measured';
+            setReading(elements.jitterValue, Number.isFinite(summary.jitterMs) ? summary.jitterMs.toFixed(1) : 'Not measured');
         }
 
         if (elements.packetLossValue) {
@@ -982,6 +1004,27 @@
                 serverLocation.lat, serverLocation.lon
             );
             elements.serverDistance.textContent = `${Math.round(distance)} km`;
+        }
+
+        // Standard can measure without waiting for the optional map library.
+        if (document.body.dataset.interface === 'standard' && serverLocation?.lat != null &&
+            serverLocation.lon != null && typeof L === 'undefined' && !state.mapRequested) {
+            state.mapRequested = true;
+            const workspace = document.querySelector('#detailsWorkspace');
+            const loadMap = () => {
+                if (!workspace.open) return;
+                workspace.removeEventListener('toggle', loadMap);
+                const sheet = document.createElement('link');
+                sheet.rel = 'stylesheet';
+                sheet.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+                const script = document.createElement('script');
+                script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+                script.onload = updateServerInfo;
+                script.onerror = () => { elements.mapContainer.textContent = 'Map unavailable.'; };
+                document.head.append(sheet, script);
+            };
+            workspace.addEventListener('toggle', loadMap);
+            loadMap();
         }
 
         // Only render map once (don't reset on each test start)
@@ -2100,13 +2143,11 @@
      * Display shared results in read-only mode
      */
     function displaySharedResults(results) {
-        // Update hero values
-        if (elements.downloadValue) {
-            setReading(elements.downloadValue, results.downloadMbps.toFixed(1));
-        }
-        if (elements.uploadValue) {
-            setReading(elements.uploadValue, results.uploadMbps.toFixed(1));
-        }
+        document.body.dataset.runState = 'shared';
+        elements.clientNetwork.textContent = 'Not recorded';
+        elements.serverLocation.textContent = 'Not recorded';
+        updateHeroValue('download', results.downloadMbps);
+        updateHeroValue('upload', results.uploadMbps);
         if (elements.latencyValue) {
             setReading(elements.latencyValue, results.latencyMs.toFixed(1));
         }
@@ -2345,6 +2386,7 @@
         }
 
         publishSharedStageOutcomes(results);
+        elements.progressStatus.textContent = 'Shared result';
         state.evidence = { ...results, sharedResult: true, stageOutcomes: state.stageOutcomes };
         window.NetspeedEvidence?.setResults(state.evidence);
         if (elements.downloadButton) elements.downloadButton.disabled = false;

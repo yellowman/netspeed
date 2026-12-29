@@ -93,6 +93,7 @@
     if (root) {
       root.dataset.measurementStage = currentStage;
       root.dataset.measurementOutcome = currentOutcome;
+      root.style.setProperty('--completed-percent', String(percent));
       root.style.setProperty('--measurement-progress', `${percent}%`);
     }
   }

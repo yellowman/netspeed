@@ -68,7 +68,8 @@ const locations = [
 ];
 
 const captures = [
-  { html: 'index.html', file: 'standard.png', width: 1440, height: 1840, clipHeight: 1792 },
+  { html: 'index.html', file: 'standard-ready.png', ready: true, width: 1440, height: 900, clipHeight: 900 },
+  { html: 'index.html', file: 'standard.png', width: 1440, height: 1660, clipHeight: 1660 },
   { html: 'alternate.html', file: 'observatory.png', width: 1440, height: 1840, clipHeight: 1792 },
   { html: 'phosphor.html', file: 'phosphor.png', width: 1440, height: 1200, clipHeight: 1120 }
 ];
@@ -743,6 +744,20 @@ async function capturePage(devtools, baseURL, definition, outputDirectory) {
     document.documentElement.classList.add('screenshot-capture');
   })()`, `${definition.html}: install capture styles`);
 
+  if (definition.ready) {
+    await evaluate(devtools, `new Promise((resolve, reject) => {
+      let attempts = 0;
+      function check() {
+        if (window.NetspeedApp.state.meta && document.querySelector('#startTestBtn')?.offsetWidth > 0) return resolve(true);
+        if (++attempts > 200) return reject(new Error('Ready screen unavailable'));
+        setTimeout(check, 25);
+      }
+      check();
+    })`, 'wait for network and server names', true);
+    await settlePage(devtools);
+    return writeScreenshot(devtools, definition, outputDirectory);
+  }
+
   await evaluate(devtools, fixtureSource(), `${definition.html}: run deterministic measurement fixture`, true);
   await settlePage(devtools);
   const evidence = await evaluate(
@@ -752,6 +767,11 @@ async function capturePage(devtools, baseURL, definition, outputDirectory) {
   );
   await settlePage(devtools);
 
+  await writeScreenshot(devtools, definition, outputDirectory);
+  console.log(`  ${evidence.status}; ${evidence.download}/${evidence.upload} Mbps; ${evidence.completedStages}/${evidence.stageCount} staged outcomes; document ${evidence.documentHeight}px`);
+}
+
+async function writeScreenshot(devtools, definition, outputDirectory) {
   const screenshot = await devtools.send('Page.captureScreenshot', {
     format: 'png',
     fromSurface: true,
@@ -775,7 +795,6 @@ async function capturePage(devtools, baseURL, definition, outputDirectory) {
   fs.writeFileSync(outputPath, buffer);
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   console.log(`${definition.file}: ${dimensions.width}x${dimensions.height}, ${buffer.length} bytes, sha256 ${sha256}`);
-  console.log(`  ${evidence.status}; ${evidence.download}/${evidence.upload} Mbps; ${evidence.completedStages}/${evidence.stageCount} staged outcomes; document ${evidence.documentHeight}px`);
 }
 
 async function stopBrowser(browser) {
@@ -805,7 +824,7 @@ async function main() {
   const browserPath = findBrowser(options.browser);
   const selectedCaptures = captures.filter(definition => {
     if (options.selected.size === 0) return true;
-    const name = definition.file.replace('.png', '').replace('standard', 'standard').replace('observatory', 'observatory');
+    const name = definition.ready ? 'standard' : definition.file.replace('.png', '');
     return options.selected.has(name);
   });
   fs.mkdirSync(options.outputDirectory, { recursive: true });

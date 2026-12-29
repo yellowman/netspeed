@@ -126,17 +126,13 @@ capabilities
 web interfaces
 --------------
 
-All three browser presentations use the same production measurement engine and
-result contract. The screenshots below use one representative completed result
-so the interface designs can be compared directly. Each image links to its
-corresponding HTML file.
+Standard opens with a single **Run test** control. During a test the dial
+shows progress through the measurement stages. The results view puts download,
+upload, idle latency, jitter, and packet loss together above the detailed plots.
+The map library loads only when you open details on a server with location data.
 
-Standard and Observatory are captured at the same scale with their complete
-primary measurement regions in frame. Standard uses an illuminated charcoal
-results surface, large tabular readings, and an observed-connection ribbon.
-Observatory uses a cooler gridded measurement plane, recessed Download evidence
-inspector, load-window ledger, and recorded-observation stream. These are the
-actual page layouts, not screenshot-only variants.
+All three presentations use the same measurement engine. The completed
+screenshots use the same sample result so you can compare them directly.
 
 Regenerate the images with `node scripts/capture_interfaces.mjs`. The capture
 harness sends a deterministic result through the same callbacks used by a live
@@ -146,7 +142,9 @@ paint substitute charts into the DOM.
 
 ### standard
 
-[![Standard Netspeed interface with illuminated results header, precise readings, and separate observed transport paths](web/screenshots/standard.png)](web/index.html)
+[![NetSpeed ready to run a test](web/screenshots/standard-ready.png)](web/index.html)
+
+[![NetSpeed results with five measurements and separate observed transport paths](web/screenshots/standard.png)](web/index.html)
 
 ### observatory
 
@@ -401,6 +399,21 @@ NETSPEEDD_TURN_SECRET='replace-with-at-least-16-random-bytes' \
 ```
 
 Embedded TURN and user-configured external ICE URLs cannot be enabled together.
+The loopback example works only when the browser and relay run on the same
+machine. For remote browsers, advertise an address they can reach and allow
+UDP to the configured TURN port. Serving the page through an HTTP reverse
+proxy alone does not carry TURN traffic.
+
+The browser sends one offer after ICE gathering completes or one second after
+a relay candidate appears, whichever comes first. It waits up to ten seconds
+for a relay. If none is available, packet loss remains unmeasured and the
+page reports the reason. The separate 15-second data channel deadline starts
+after the server answer is applied.
+
+Run `NETSPEED_E2E_TURN=1 make browser-smoke` with Playwright and Chromium
+installed to exercise the browser against a local embedded relay. The test
+checks the selected relay candidate, the 1,200-byte frame size, and the
+daemon's packet counters.
 
 metrics
 -------
@@ -623,7 +636,7 @@ identify the selected provider, measurement contract, and packet topology.
 [`DESIGN_LANGUAGE.md`](DESIGN_LANGUAGE.md) is the canonical visual system,
 information hierarchy, and evidence-workspace specification for all three views.
 
-- **Standard** is the premium infrastructure default: a softly illuminated results surface, asymmetric tabular readings, a full-width status line, restrained blue Run control and traces, and a collapsed evidence workspace. Its connection ribbon keeps HTTP throughput, WebSocket RTT, and packet topology separate; it never implies that HTTP traffic traverses TURN.
+- **Standard** starts in dark mode and remembers your theme choice. The dial tracks stage completion. After a run, the connection ribbon separates HTTP throughput, latency probes, and the WebRTC packet path.
 - **Observatory** is a cooler, denser measurement workstation: compact readout, faint measurement grid, state-machine timeline, recessed inspector, and visible window ledger. Select a measurement or stage to inspect its evidence; hover a throughput chart or use its arrow/Home/End keys to inspect an exact recorded sample and its window strip.
 - **Phosphor** is a monochrome fixed-cell terminal with selectable **80/132 columns**, character plots, square controls, and F1–F4/Escape navigation. It reflows on smaller screens instead of forcing horizontal scrolling. Its locally served [Glass TTY VT220 font](web/fonts/README.md) is a period reference, not a claim to emulate a particular machine.
 - All three use `web/js/layout.js` for the shared semantic layout and `web/js/evidence.js` for the same six-section evidence workspace. Full JSON retains telemetry that does not yet have a dedicated figure.

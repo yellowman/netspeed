@@ -376,6 +376,10 @@ test('Standard measures packet delivery through an actual TURN allocation', asyn
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://unpkg.com/**', route => route.abort());
     // Bound the HTTP phase on fast loopback and leave the ICE routes untouched.
+    const session = await page.context().newCDPSession(page);
+    await session.send('Network.emulateNetworkConditions', {
+        offline: false, latency: 5, downloadThroughput: 10000000, uploadThroughput: 2000000
+    });
     await page.route('**/meta', async route => {
         const response = await route.fetch();
         const meta = await response.json();
@@ -402,4 +406,26 @@ test('Standard measures packet delivery through an actual TURN allocation', asyn
     expect(result.packetLoss.acknowledgementsSent).toBeLessThanOrEqual(result.packetLoss.forwardReceived);
     await expect(page.locator('#connectionPath')).toHaveText('TURN relay');
     expect(errors).toEqual([]);
+});
+
+test('Standard starts with one test control and keeps details accessible', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('#startTestBtn')).toBeEnabled();
+    await expect(page.locator('#pauseTestBtn')).toBeHidden();
+    await expect(page.locator('#shareBtn')).toBeHidden();
+    await expect(page.locator('.measurement-layout')).toBeHidden();
+    for (const width of [1440, 768, 390, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(page.locator('#startTestBtn')).toBeInViewport();
+        await expect(page.locator('.primary-metrics .metric')).toHaveCount(5);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    await page.locator('#themeToggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await page.getByRole('button', { name: 'How it works' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#aboutTest')).toBeFocused();
+    await page.getByRole('button', { name: 'View details ↓' }).click();
+    await expect(page.locator('#panel-overview')).toBeVisible();
 });
