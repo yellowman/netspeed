@@ -2125,6 +2125,73 @@ const SpeedTest = (function() {
         };
     }
 
+    // Signaling sends one SDP, without trickle ICE. An unreachable interface
+    // can keep gathering open long after another has allocated a usable relay.
+    // Allow other routes a short window to join the offer. Only send the SDP
+    // that actually contains the relay, even when gathering finishes early.
+    async function gatherRelayOffer(pc, signal) {
+        let timer, settle;
+        let abort;
+        let errorCode;
+        pc.onicecandidateerror = event => { errorCode = event.errorCode; };
+        try {
+            await pc.setLocalDescription(await pc.createOffer());
+            return await new Promise((resolve, reject) => {
+                abort = () => reject(new DOMException('Aborted', 'AbortError'));
+                if (signal?.aborted) return abort();
+                signal?.addEventListener('abort', abort, { once: true });
+                function check(deadline = false) {
+                    const offer = pc.localDescription;
+                    const relay = /^a=candidate:.*\btyp relay\b/im.test(offer?.sdp || '');
+                    if (deadline || pc.iceGatheringState === 'complete') {
+                        if (relay) return resolve(offer);
+                        const reason = errorCode ? ` (ICE error ${errorCode})` : deadline ? ' before timeout' : '';
+                        reject(new Error(`No TURN relay candidate gathered${reason}`));
+                    } else if (relay && !settle) {
+                        settle = setTimeout(() => check(true), 1000);
+                    }
+                }
+                pc.onicecandidate = pc.onicegatheringstatechange = () => check();
+                timer = setTimeout(() => check(true), 10000);
+                check();
+            });
+        } finally {
+            clearTimeout(timer);
+            clearTimeout(settle);
+            signal?.removeEventListener('abort', abort);
+            pc.onicecandidate = pc.onicegatheringstatechange = pc.onicecandidateerror = null;
+        }
+    }
+
+    // Start the channel deadline only after applying the answer. Test the
+    // current states as well, since a local channel may already be open.
+    async function waitForPacketChannel(pc, dc, signal) {
+        let timer, abort;
+        try {
+            await new Promise((resolve, reject) => {
+                abort = () => reject(new DOMException('Aborted', 'AbortError'));
+                if (signal?.aborted) return abort();
+                signal?.addEventListener('abort', abort, { once: true });
+                timer = setTimeout(() => reject(new Error('TURN data channel timed out')), 15000);
+                dc.onerror = () => reject(new Error('Data channel error'));
+                dc.onclose = () => reject(new Error('Data channel closed'));
+                dc.onopen = resolve;
+                pc.oniceconnectionstatechange = () => {
+                    if (['failed', 'closed'].includes(pc.iceConnectionState)) {
+                        reject(new Error(`ICE connection ${pc.iceConnectionState}`));
+                    }
+                };
+                pc.oniceconnectionstatechange();
+                if (dc.readyState === 'open') resolve();
+                if (['closed', 'closing'].includes(dc.readyState)) dc.onclose();
+            });
+        } finally {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+            dc.onopen = dc.onclose = dc.onerror = pc.oniceconnectionstatechange = null;
+        }
+    }
+
     /**
      * Run an exact 1,200-byte WebRTC packet test and reconcile client ACKs with
      * the daemon's authoritative forward-path counters before accepting it.
@@ -2151,12 +2218,13 @@ const SpeedTest = (function() {
                 headers: authenticatedHeaders(),
                 signal: abortController?.signal
             }));
+            if (credResponse.status === 503) throw new Error('TURN is unavailable on this server (HTTP 503)');
             if (!credResponse.ok) throw new Error(`TURN credentials failed: HTTP ${credResponse.status}`);
             const credType = (credResponse.headers.get('Content-Type') || '').toLowerCase();
             if (!credType.startsWith('application/json')) throw new Error('TURN credentials returned non-JSON data');
             const turnCreds = await readJSONBody(credResponse, MAX_TURN_CREDENTIAL_BYTES);
             const servers = Array.isArray(turnCreds.servers) ? turnCreds.servers : [];
-            const turnUrls = servers.filter(url => typeof url === 'string' && (url.startsWith('turn:') || url.startsWith('turns:')));
+            const turnUrls = servers.filter(url => typeof url === 'string' && /^turns?:/i.test(url));
             if (turnUrls.length === 0) throw new Error('TURN server not configured');
 
             pc = new RTCPeerConnection({
@@ -2185,46 +2253,15 @@ const SpeedTest = (function() {
                 }
             };
 
-            let rejectOpen;
-            const opened = new Promise((resolve, reject) => {
-                rejectOpen = reject;
-                const timeout = setTimeout(() => reject(new Error('ICE connection timeout')), 15000);
-                dc.onopen = () => { clearTimeout(timeout); resolve(); };
-                dc.onerror = () => { clearTimeout(timeout); reject(new Error('Data channel error')); };
-            });
-            pc.oniceconnectionstatechange = () => {
-                if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
-                    rejectOpen?.(new Error(`ICE connection ${pc.iceConnectionState}`));
-                }
-            };
-
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            await new Promise((resolve, reject) => {
-                const timeout = setTimeout(() => reject(new Error('ICE gathering timeout')), 10000);
-                if (pc.iceGatheringState === 'complete') {
-                    clearTimeout(timeout);
-                    resolve();
-                    return;
-                }
-                const complete = () => {
-                    if (pc.iceGatheringState === 'complete') {
-                        clearTimeout(timeout);
-                        resolve();
-                    }
-                };
-                pc.onicecandidate = event => { if (event.candidate === null) complete(); };
-                pc.onicegatheringstatechange = complete;
-            });
-
+            const offer = await gatherRelayOffer(pc, abortController?.signal);
             const offerResponse = await fetch(apiURL('/api/packet-test/offer'), requestOptions({
                 method: 'POST',
                 headers: authenticatedHeaders({ 'Content-Type': 'application/json' }),
                 cache: 'no-store',
                 signal: abortController?.signal,
                 body: JSON.stringify({
-                    sdp: pc.localDescription.sdp,
-                    type: pc.localDescription.type,
+                    sdp: offer.sdp,
+                    type: offer.type,
                     testProfile: 'loss-exact-v1'
                 })
             }));
@@ -2235,7 +2272,7 @@ const SpeedTest = (function() {
             testId = answer.testId;
             if (!testId || !answer.sdp || answer.type !== 'answer') throw new Error('Packet test offer returned an invalid answer');
             await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
-            if (dc.readyState !== 'open') await opened;
+            await waitForPacketChannel(pc, dc, abortController?.signal);
 
             for (let attempt = 0; attempt < CONFIG.packetLossPackets; attempt++) {
                 if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -3290,6 +3327,8 @@ const SpeedTest = (function() {
             encodePacketFrame,
             decodePacketFrame,
             validatePacketReport,
+            gatherRelayOffer,
+            waitForPacketChannel,
             percentile,
             prepareLatency,
             calculateJitter: jitter,

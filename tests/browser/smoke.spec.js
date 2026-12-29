@@ -368,3 +368,38 @@ for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
         }
     });
 }
+
+test('Standard measures packet delivery through an actual TURN allocation', async ({ page }) => {
+    test.skip(process.env.NETSPEED_E2E_TURN !== '1', 'Requires embedded TURN');
+    test.setTimeout(90000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('https://unpkg.com/**', route => route.abort());
+    // Bound the HTTP phase on fast loopback and leave the ICE routes untouched.
+    await page.route('**/meta', async route => {
+        const response = await route.fetch();
+        const meta = await response.json();
+        meta.maxTransferBytes = 1_000_000;
+        meta.maxConcurrentTransfersPerClient = 2;
+        await route.fulfill({ response, json: meta });
+    });
+    await page.goto('/');
+    await page.evaluate(() => {
+        Object.assign(window.NetspeedApp.SpeedTest.CONFIG, {
+            latencyProbes: 5, loadedLatencyProbes: 3,
+            packetLossPackets: 30, packetLossExtraWait: 500
+        });
+    });
+    await page.locator('#startTestBtn').click();
+    await expect(page.locator('#progressStatus')).toHaveText('Test complete', { timeout: 75000 });
+    const result = JSON.parse(await page.locator('#rawEvidence').textContent());
+    expect(result.stageOutcomes['packet-loss']).toMatchObject({ outcome: 'succeeded' });
+    expect(result.dataChannelStats.localCandidateType).toBe('relay');
+    expect(result.packetLoss.frameSizeBytes).toBe(1200);
+    expect(result.packetLoss.sent).toBe(30);
+    expect(result.packetLoss.received).toBeGreaterThan(0);
+    expect(result.packetLoss.received).toBeLessThanOrEqual(result.packetLoss.acknowledgementsSent);
+    expect(result.packetLoss.acknowledgementsSent).toBeLessThanOrEqual(result.packetLoss.forwardReceived);
+    await expect(page.locator('#connectionPath')).toHaveText('TURN relay');
+    expect(errors).toEqual([]);
+});
