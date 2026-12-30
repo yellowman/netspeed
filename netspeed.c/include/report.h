@@ -11,7 +11,8 @@
 void report_text(FILE *stream, const char *value);
 void report_field(const char *name, const char *value);
 void report_header(const char *provider, const char *contract, const char *server,
-                   const char *started, double duration_ms);
+                   const char *started);
+void report_duration(double duration_ms);
 void report_average(const char *label, const double *rates, size_t count);
 void report_rate(const char *label, double mbps, const double *rates, size_t count);
 void report_total(const char *label, double ms, size_t requests, uint64_t bytes);

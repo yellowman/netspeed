@@ -10,6 +10,8 @@ typedef struct {
     bool quiet;
     bool verbose;
     bool json_mode;
+    bool text_mode;
+    bool no_spinner;
 } output_t;
 
 void output_init(output_t *output, const config_t *config);
@@ -20,6 +22,6 @@ void output_json(const results_t *results);
 void output_csv(const results_t *results);
 void output_quiet(const results_t *results);
 void output_error(const output_t *output, const char *message);
-void output_verbose(const output_t *output, const results_t *results);
+void output_stage(report_stage_t stage, const results_t *results, const config_t *config);
 
 #endif

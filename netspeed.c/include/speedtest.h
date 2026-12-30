@@ -34,6 +34,8 @@ typedef struct speedtest {
     http_session_t transfers[MAX_WINDOW_WORKERS];
     results_t results;
     progress_fn on_progress;
+    /* Synchronous, once per completed stage, outside timed transfers. */
+    void (*on_report)(report_stage_t, const results_t *, const config_t *);
     bool live_windows;
     volatile sig_atomic_t aborted;
     timing_event_t wake;

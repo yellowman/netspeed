@@ -399,6 +399,9 @@ body[data-interface="standard"] .wordmark { display: inline-flex; align-items: c
 .app-nav nav a { display: grid; align-items: center; color: var(--muted); border-bottom: 2px solid transparent; padding-top: 2px; }
 .app-nav nav a:hover, .app-nav nav [aria-current] { color: var(--text); }
 .app-nav nav [aria-current] { border-color: var(--down); }
+#motionToggle { font-size: 13px; }
+#motionToggle span { display: inline-block; width: 3ch; text-align: left; }
+#motionToggle[aria-pressed="true"] span { color: var(--down); }
 body[data-interface="standard"] #themeToggle { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--rule); border-radius: 50%; color: var(--text); }
 body[data-interface="standard"] #themeToggle:hover { background: var(--surface-2); }
 :root[data-theme="dark"] .icon-moon, :root[data-theme="light"] .icon-sun { display: none; }
@@ -415,8 +418,10 @@ body[data-interface="standard"] .action-bar {
 }
 /* Keep the fade on each ribbon. Masking a common parent would force
    software renderers to composite the full vector field on every frame. */
-.signal svg[viewBox] {
-    position: absolute; inset: 0; width: 100%; height: 100%; opacity: .47;
+.ribbon { position: absolute; inset: 0; }
+.ribbon svg, .scale svg { display: block; width: 100%; height: 100%; }
+.ribbon svg {
+    opacity: .47;
     mask-image: linear-gradient(to right, transparent 4%, black 19% 81%, transparent 96%);
 }
 @keyframes wave-drift {
@@ -425,17 +430,17 @@ body[data-interface="standard"] .action-bar {
     50% { transform: translate(1%, 4%) scaleY(.86) skewY(-.5deg); }
     75% { transform: translate(-4%, -1%) scaleY(1.04) skewY(-1.5deg); }
 }
-@media (prefers-reduced-motion: no-preference) {
-    body[data-run-state] .signal svg[viewBox] { will-change: transform; animation: wave-drift 23s ease-in-out infinite; }
-    body[data-run-state] .signal svg:last-child { animation-duration: 31s; animation-direction: reverse; }
-    body[data-run-state][data-paused] .signal svg[viewBox] { animation-play-state: paused; }
-}
+/* Move ordinary composited boxes so SVG masks and geometry stay static. */
+body[data-motion][data-run-state] .ribbon { will-change: transform; animation: wave-drift 23s ease-in-out infinite; }
+body[data-motion][data-run-state] .ribbon:last-child { animation-duration: 31s; animation-direction: reverse; }
+body[data-motion][data-run-state][data-paused] .ribbon { animation-play-state: paused; }
 .dial {
     width: clamp(250px, 35svh, 354px); max-width: 84vw; aspect-ratio: 1;
     position: relative; display: grid; place-items: center; border-radius: 50%;
     background: var(--surface); box-shadow: 0 0 85px 12px var(--shine), inset 0 0 48px var(--shine);
 }
-.scale { width: 100%; height: 100%; position: absolute; pointer-events: none; overflow: visible; fill: none; stroke: var(--accent); }
+.scale { position: absolute; inset: 0; pointer-events: none; }
+.scale svg { overflow: visible; fill: none; stroke: var(--accent); }
 .dial-ticks circle:first-child { opacity: .55; }
 .dial-ticks circle:nth-child(2) { stroke: var(--down); }
 .dial-track { stroke: var(--rule); stroke-width: 2; }
@@ -444,13 +449,11 @@ body[data-interface="standard"] .action-bar {
    actual progress and the text and pause target stay stationary. */
 .dial-pointer { display: none; stroke: var(--up); stroke-width: 4; stroke-linecap: round; }
 body[data-run-state="running"] .dial-pointer { display: block; }
-@keyframes dial-spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: no-preference) {
-    body[data-run-state="running"] .scale { will-change: transform; }
-    body[data-run-state="running"] .dial-sweep { animation: dial-spin 2.6s linear infinite; }
-    body[data-run-state="running"] .dial-ticks { animation: dial-spin 18s linear infinite reverse; }
-    body[data-run-state="running"][data-paused] .scale { animation-play-state: paused; }
-}
+@keyframes dial-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+body[data-motion][data-run-state="running"] .scale { will-change: transform; }
+body[data-motion][data-run-state="running"] .dial-sweep { animation: dial-spin 2.6s linear infinite; }
+body[data-motion][data-run-state="running"] .dial-ticks { animation: dial-spin 18s linear infinite reverse; }
+body[data-motion][data-run-state="running"][data-paused] .scale { animation-play-state: paused; }
 .dial #startTestBtn, .dial-live {
     width: 80%; height: 80%; padding: 0; border-radius: 50%; border: 2px solid transparent;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
@@ -586,7 +589,7 @@ body[data-interface="standard"]:not([data-run-state="running"]) #progressStatus 
 }
 
 @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation: none !important; transition: none !important; }
+    *, *::before, *::after { transition: none !important; }
     .sparkline-line { stroke-dashoffset: 0 !important; }
 }
 @media (max-width: 400px) {

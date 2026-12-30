@@ -152,8 +152,10 @@ is inferred. Without an ASN match the browser displays **Unknown**.
 Standard opens with a single **Run test** control. During a test the dial
 shows progress through the measurement stages. Its ticks and progress arc
 rotate in opposite directions. At completion the dial stops, the center
-offers **Run again**, and the waves continue moving. The browser's reduced
-motion preference disables this motion. The results view puts download,
+offers **Run again**, and the waves continue moving. The page follows the
+browser's reduced motion preference by default. Use **Motion** beside the
+theme button to switch these animations on or off for this site.
+The results view puts download,
 upload, idle latency, jitter, and packet loss together above the detailed plots.
 The overview map uses local assets when location data is available.
 
@@ -699,7 +701,7 @@ information hierarchy, and evidence-workspace specification for all three views.
 - **Observatory** is a cooler, denser measurement workstation: compact readout, faint measurement grid, state-machine timeline, recessed inspector, and visible window ledger. Select a measurement or stage to inspect its evidence; hover a throughput chart or use its arrow/Home/End keys to inspect an exact recorded sample and its window strip.
 - **Phosphor** is a monochrome fixed-cell terminal with selectable **40/80/132 columns**, character plots, inverse-video controls, and F1–F4/Escape navigation. It defaults to 80 columns and shows endpoint coordinates locally without map tiles. It reflows on smaller screens instead of forcing horizontal scrolling. Its locally served [Glass TTY VT220 font](web/fonts/README.md) is a period reference, not a claim to emulate a particular machine.
 - All three use `web/js/layout.js` for the shared semantic layout and `web/js/evidence.js` for the same six-section evidence workspace. Full JSON retains telemetry that does not yet have a dedicated figure.
-- Browser JSON exports preserve `measurementEvents`: client progress-callback observations with `observedAt` timestamps and an explicit `source`, not inferred server events. Observatory shows four recent observations; Overview exposes full history. Compact shared links do not contain this history. Charts and completed readings do not animate on page load; reduced-motion mode removes live animation.
+- Browser JSON exports preserve `measurementEvents`: client progress-callback observations with `observedAt` timestamps and an explicit `source`, not inferred server events. Observatory shows four recent observations; Overview exposes full history. Compact shared links do not contain this history. Charts and completed readings do not animate on page load; reduced motion disables live animation by default.
 - The progressive rail consumes structured measurement outcomes. A skipped capability remains `unavailable`, a failed operation remains `failed`, and final analysis never blanket-marks earlier work successful.
 - Presentation links retain the supported shared-result `r` parameter while discarding unrelated query state, so a shared measurement survives switching among Standard, Observatory, and Phosphor.
 
@@ -725,4 +727,8 @@ See [Windows interval-timing guidance](https://learn.microsoft.com/en-us/windows
 Both C providers print an aligned ASCII report with transfer totals,
 window sizes, RTT distributions, added delay under load and packet counts.
 Netspeed also reports per-size calibration rates, directional loss, quality
-and confidence. See the [C report format](netspeed.c/README.md#text-output). The Go client shows progress on a terminal. Use `-v` for detailed progress on stderr in either client. Progress includes provider discovery, idle-latency probes, calibration transfers, sustained download and upload windows, loaded-latency overlap, and packet-path setup. Machine-readable JSON and CSV remain clean on standard output. Set `NETSPEED_PROGRESS=0` to suppress progress or `NETSPEED_PROGRESS=1` to force it when stderr is redirected.
+and confidence. The C client prints each stage as it finishes, even in a pipe.
+On a terminal it also shows an ASCII spinner on stderr. Use `--no-spinner`
+to keep just the live report. See the [C report format](netspeed.c/README.md#text-output).
+
+The Go client shows progress on a terminal. Use `-v` for detailed progress on stderr in either client. Progress includes provider discovery, idle-latency probes, calibration transfers, sustained download and upload windows, loaded-latency overlap, and packet-path setup. Machine-readable JSON and CSV remain clean on standard output. Set `NETSPEED_PROGRESS=0` to suppress progress or `NETSPEED_PROGRESS=1` to force it when stderr is redirected.

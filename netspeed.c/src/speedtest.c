@@ -708,6 +708,14 @@ int speedtest_latency(speedtest_t *test, const char *condition, int count)
     return ERR_OK;
 }
 
+static void report_stage(speedtest_t *test, report_stage_t stage)
+{
+    if (!test->on_report) return;
+    if (stage == REPORT_IDLE || stage == REPORT_DOWNLOAD || stage == REPORT_UPLOAD)
+        calculate_summary(&test->results);
+    test->on_report(stage, &test->results, test->config);
+}
+
 static int run_baseline(speedtest_t *test, const char *direction)
 {
     const int64_t sizes[] = {BASELINE_SMALL_BYTES, BASELINE_LARGE_BYTES};
@@ -756,6 +764,7 @@ static int run_baseline(speedtest_t *test, const char *direction)
                 return error;
             }
         }
+        report_stage(test, REPORT_BASELINE);
     }
     return ERR_OK;
 }
@@ -1250,6 +1259,7 @@ static int run_direction(speedtest_t *test, const char *direction)
             int unit = test->live_windows ? plan.window_duration_ms : 1;
             test->on_progress(direction, (window + 1) * unit, plan.windows * unit, sample.mbps);
         }
+        report_stage(test, REPORT_WINDOW);
     }
     return ERR_OK;
 }
@@ -1435,27 +1445,32 @@ int speedtest_run(speedtest_t *test)
     timing_format_rfc3339_ms(results->start_time, results->start_time_rfc3339,
                              sizeof(results->start_time_rfc3339));
 
+    report_stage(test, REPORT_START);
     if (test->live_windows) test->on_progress("metadata", 0, 1, 0);
     int error = speedtest_fetch_meta(test);
     if (error != ERR_OK) {
         return error;
     }
+    report_stage(test, REPORT_META);
     error = speedtest_latency(test, "unloaded", LATENCY_PROBES_FULL);
     if (error != ERR_OK) {
         return error;
     }
+    report_stage(test, REPORT_IDLE);
     if (!test->config->upload_only) {
         error = speedtest_download(test);
         if (error != ERR_OK) {
             return error;
         }
     }
+    report_stage(test, REPORT_DOWNLOAD);
     if (!test->config->download_only) {
         error = speedtest_upload(test);
         if (error != ERR_OK) {
             return error;
         }
     }
+    report_stage(test, REPORT_UPLOAD);
     if (!test->config->skip_packet_loss) {
         (void)speedtest_packet_loss(test);
     }

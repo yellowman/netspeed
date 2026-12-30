@@ -549,6 +549,31 @@ test('Phosphor keeps the README typeface and character cells from ready through 
     await expect(page.locator('svg, canvas, .leaflet-container')).toHaveCount(0);
 });
 
+// Compare actual SVG screen coordinates across frames. Animation names alone
+// don't tell us whether the rendering engine is advancing the transforms.
+async function checkMotion(page, spinning) {
+    const movement = await page.evaluate(async () => {
+        const layers = ['.dial-sweep', '.dial-ticks', '.ribbon:first-of-type', '.ribbon:last-of-type'];
+        const sample = () => layers.map(selector => document.querySelector(selector + ' svg').getScreenCTM());
+        const before = sample();
+        await new Promise(resolve => setTimeout(resolve, 260));
+        return sample().map((matrix, i) => {
+            const delta = before[i].inverse().multiply(matrix);
+            return { rotation: Math.atan2(delta.b, delta.a), travel: Math.hypot(delta.e, delta.f) };
+        });
+    });
+    const [sweep, ticks, first, second] = movement;
+    if (spinning) {
+        expect(sweep.rotation).toBeGreaterThan(0);
+        expect(ticks.rotation).toBeLessThan(0);
+    } else {
+        expect(sweep.rotation).toBeCloseTo(0, 5);
+        expect(ticks.rotation).toBeCloseTo(0, 5);
+    }
+    expect(first.travel).toBeGreaterThan(0);
+    expect(second.travel).toBeGreaterThan(0);
+}
+
 test('Standard spins in opposite directions, then keeps just the waves moving', async ({ page }) => {
     test.setTimeout(90_000);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -556,7 +581,7 @@ test('Standard spins in opposite directions, then keeps just the waves moving', 
     expect(await page.evaluate(() => window.crossOriginIsolated)).toBe(true);
     const sweep = page.locator('.dial-sweep');
     const ticks = page.locator('.dial-ticks');
-    const waves = page.locator('.signal svg[viewBox]');
+    const waves = page.locator('.signal .ribbon');
     await expect(sweep).toHaveCSS('animation-name', 'none');
     await expect(waves.first()).toHaveCSS('animation-name', 'none');
     await page.locator('#startTestBtn').click();
@@ -567,12 +592,23 @@ test('Standard spins in opposite directions, then keeps just the waves moving', 
     await expect(waves.first()).toHaveCSS('animation-name', 'wave-drift');
     await expect(waves.last()).toHaveCSS('animation-name', 'wave-drift');
     await expect(page.locator('.dial-live')).toHaveCSS('transform', 'none');
+    await checkMotion(page, true);
+    const motion = page.getByRole('button', { name: 'Motion' });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(motion).toHaveAttribute('aria-pressed', 'false');
+    for (const layer of [sweep, ticks, waves.first(), waves.last()]) {
+        await expect(layer).toHaveCSS('animation-name', 'none');
+    }
+    await motion.click();
+    await expect(motion).toHaveAttribute('aria-pressed', 'true');
+    await checkMotion(page, true);
     await expect(page.locator('#progressStatus')).toHaveText('Test complete', { timeout: 75_000 });
     await expect(sweep).toBeVisible();
     await expect(ticks).toBeVisible();
     await expect(sweep).toHaveCSS('animation-name', 'none');
     await expect(ticks).toHaveCSS('animation-name', 'none');
     await expect(waves.first()).toHaveCSS('animation-name', 'wave-drift');
+    await checkMotion(page, false);
     await expect(page.locator('#startTestBtn')).toHaveText('Run again');
     for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 800 });
@@ -580,6 +616,11 @@ test('Standard spins in opposite directions, then keeps just the waves moving', 
         await expect(page.locator('#downloadResultsBtn')).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
-    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await motion.click();
     await expect(waves.first()).toHaveCSS('animation-name', 'none');
+    await motion.click();
+    await page.reload();
+    await expect(motion).toHaveAttribute('aria-pressed', 'true');
+    await motion.click();
+    await expect(motion).toHaveAttribute('aria-pressed', 'false');
 });

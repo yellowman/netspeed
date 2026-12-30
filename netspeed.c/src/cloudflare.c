@@ -2,6 +2,7 @@
 #include "cloudflare.h"
 #include "json.h"
 #include "report.h"
+#include "progress.h"
 #include "timing.h"
 
 #include <curl/curl.h>
@@ -49,6 +50,9 @@ typedef struct {
     bool json;
     bool quiet;
     bool verbose;
+    bool no_spinner;
+    bool text_mode;
+    bool progress;
     int64_t started_ms;
     double started;
     bool csv;
@@ -184,8 +188,6 @@ typedef struct {
     double window_seconds;
     int workers;
     size_t request_bytes;
-    size_t warmup_bytes;
-    double warmup_mbps;
     doubles samples;
     const char *evidence;
     char error[256];
@@ -221,7 +223,7 @@ typedef struct {
     const cf_transport *transport;
     bool upload;
     size_t bytes;
-    double until;
+    double started, until, last_progress;
     uint64_t completed;
     doubles samples;
     pthread_mutex_t mutex;
@@ -1121,6 +1123,8 @@ static int parse_provider(cf_options *options, int *argc, char ***argv)
             options->json = true;
         } else if (strcmp(argument, "--verbose") == 0 || strcmp(argument, "-v") == 0) {
             options->verbose = true;
+        } else if (strcmp(argument, "--no-spinner") == 0) {
+            options->no_spinner = true;
         } else if (strcmp(argument, "--quiet") == 0) {
             options->quiet = true;
         } else if (strcmp(argument, "--csv") == 0 ||
@@ -1861,6 +1865,16 @@ static void *load_worker(void *opaque)
         /* Count bytes observed inside the common window, accepting them only
          * after the full transfer has passed its response contract. */
         state->completed += session.window_bytes;
+        if (state->options->progress) {
+            double now = mono();
+            if (now - state->last_progress >= 0.1) {
+                state->last_progress = now;
+                double elapsed = fmin(now, state->until) - state->started;
+                ns_progress_update(state->upload ? "upload" : "download",
+                                   (int)(elapsed * 1000), (int)round((state->until - state->started) * 1000),
+                                   state->completed * 8.0 / elapsed / 1e6);
+            }
+        }
         if (dpush(&state->samples, mbps) != 0) {
             state->failed = true;
             snprintf(state->error, sizeof(state->error), "%s",
@@ -2085,6 +2099,8 @@ static latency_result idle_latency(const cf_options *options,
             snprintf(error, sizeof(error), "%s",
                      "latency sample allocation failed");
         }
+        if (options->progress && status == CF_OK)
+            ns_progress_update("idle latency", index + 1, count, value);
     }
     latency_result result = latency_summary(&samples, &session,
                                             status == CF_OK ? NULL : error);
@@ -2107,6 +2123,13 @@ static speed_result direction(const cf_options *options,
         return result;
     }
 
+    if (options->text_mode) {
+        ns_progress_pause();
+        printf(FIELD "%.2f Mbps  bytes=%zu\n", upload ? "Upload warmup" : "Download warmup",
+               estimate, warmup_bytes);
+        ns_progress_resume(upload ? "upload" : "download");
+    }
+
     int workers = options->quick ? 2 : 4;
     double seconds = options->quick ? 0.9 : 1.8;
     size_t chunk =
@@ -2123,12 +2146,15 @@ static speed_result direction(const cf_options *options,
                                        sizeof(error));
     }
 
+    double start = mono();
     load_state state = {
         .options = options,
         .transport = transport,
         .upload = upload,
         .bytes = chunk,
-        .until = mono() + seconds,
+        .started = start,
+        .last_progress = start,
+        .until = start + seconds,
         .mutex = PTHREAD_MUTEX_INITIALIZER,
     };
     pthread_t threads[4];
@@ -2158,6 +2184,8 @@ static speed_result direction(const cf_options *options,
             snprintf(error, sizeof(error), "%s",
                      "loaded-latency sample allocation failed");
         }
+        if (options->progress && latency_status == CF_OK)
+            ns_progress_update(upload ? "upload latency" : "download latency", index + 1, probes, value);
         sleep_us(40000);
     }
     for (int index = 0; index < workers; index++) {
@@ -2197,8 +2225,6 @@ static speed_result direction(const cf_options *options,
     result.window_seconds = seconds;
     result.workers = workers;
     result.request_bytes = chunk;
-    result.warmup_bytes = warmup_bytes;
-    result.warmup_mbps = estimate;
     result.mbps = (double)state.completed * 8.0 / seconds / 1000000.0;
     result.samples = state.samples;
     result.evidence = upload ? "client-observed-complete-body"
@@ -2384,8 +2410,6 @@ static void cf_window(const char *name, const speed_result *speed)
 {
     if (!speed->available) return;
     char label[32];
-    snprintf(label, sizeof(label), "%s warmup", name);
-    printf(FIELD "%.2f Mbps  bytes=%zu\n", label, speed->warmup_mbps, speed->warmup_bytes);
     snprintf(label, sizeof(label), "%s requests", name);
     report_average(label, speed->samples.v, speed->samples.n);
     report_window(name, 1, speed->mbps, speed->window_seconds * 1000,
@@ -2484,41 +2508,24 @@ static void print_result(const cf_options *options, const cf_transport *transpor
                number_or_na(packet.available, packet.loss, d, sizeof(d)));
         return;
     }
-    char started[48];
-    timing_format_rfc3339_ms(options->started_ms, started, sizeof(started));
-    report_header("cloudflare", "cloudflare-http-v2", options->server, started,
-                  (mono() - options->started) * 1000);
-    cf_probes(&latency, &download_loaded, &upload_loaded);
-    printf(FIELD "%s  %s  source=%s\n", "Download mode",
-           transport->selected_payload, transport->selected_framing, transport->capability_source);
-    report_field("Rate statistic", "single aggregate window");
-    report_field("RTT statistic", "idle median, loaded p90");
-    report_field("Upload evidence", upload.evidence);
-
-    putchar('\n');
-    cf_rate("Download", &download);
-    cf_rate("Upload", &upload);
-    cf_rtt("Idle RTT", &latency, latency.median);
-    cf_rtt("Download RTT", &download_loaded, download_loaded.p90);
-    cf_rtt("Upload RTT", &upload_loaded, upload_loaded.p90);
-    if (latency.available) printf(FIELD "%.3f ms\n", "Jitter", latency.jitter);
-    else report_field("Jitter", "N/A");
-    report_latency_change("Download delay", latency.median, download_loaded.p90);
-    report_latency_change("Upload delay", latency.median, upload_loaded.p90);
-
-    putchar('\n');
-    cf_window("Download", &download);
-    cf_window("Upload", &upload);
-    putchar('\n');
     report_field("Packet topology", "turn-loopback");
     report_loss("Packet loss", packet.available, packet.loss, packet.sent, packet.received);
     if (!packet.available) report_field("Packet test", options->skip_packet ? "Skipped" : packet.reason);
-    if (options->verbose) {
-        putchar('\n');
-        cf_samples("unloaded", &latency, NULL);
-        cf_samples("download", &download_loaded, &download);
-        cf_samples("upload", &upload_loaded, &upload);
-    }
+    report_duration((mono() - options->started) * 1000);
+}
+
+static void cf_direction_report(const cf_options *options, bool upload,
+                                const speed_result *speed, const latency_result *loaded,
+                                const latency_result *idle)
+{
+    const char *name = upload ? "Upload" : "Download";
+    cf_window(name, speed);
+    cf_rate(name, speed);
+    cf_rtt(upload ? "Upload RTT" : "Download RTT", loaded, loaded->p90);
+    report_latency_change(upload ? "Upload delay" : "Download delay", idle->median, loaded->p90);
+    if (upload) report_field("Upload evidence", speed->evidence);
+    if (options->verbose) cf_samples(upload ? "upload" : "download", loaded, speed);
+    putchar('\n');
 }
 
 static void free_latency_result(latency_result *result)
@@ -2567,30 +2574,61 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
     options.started_ms = timing_now_ms();
     options.started = mono();
     options.deadline = options.started + (double)options.timeout_ms / 1000.0;
+    options.text_mode = !options.json && !options.csv && !options.quiet;
+    output_t output = {.quiet = options.quiet, .verbose = options.verbose,
+                       .no_spinner = options.no_spinner, .text_mode = options.text_mode};
+    options.progress = ns_progress_start(&output, "provider discovery");
     if (strcasecmp(options.provider, "auto") == 0) {
         bool netspeed = false;
         bool incompatible = false;
         bool cloudflare = false;
         if (probe_provider(&options, &netspeed, &incompatible, &cloudflare) != 0 ||
             netspeed || incompatible || !cloudflare) {
+            ns_progress_stop();
             curl_global_cleanup();
             setenv("NETSPEED_SELECTED_PROVIDER", "netspeed", 1);
             return -1;
         }
     }
 
+    if (options.text_mode) {
+        char started[48];
+        timing_format_rfc3339_ms(options.started_ms, started, sizeof(started));
+        ns_progress_pause();
+        report_header("cloudflare", "cloudflare-http-v2", options.server, started);
+        ns_progress_resume("transport");
+    }
     cf_transport transport;
     char transport_error[512] = {0};
     int transport_status = probe_transport(&options, &transport,
                                            transport_error,
                                            sizeof(transport_error));
     if (transport_status != CF_OK) {
+        ns_progress_stop();
         fprintf(stderr, "netspeed: %s\n", transport_error);
         curl_global_cleanup();
         return transport_status == CF_CONTROL_ERROR ? 2 : 1;
     }
 
+    if (options.text_mode) {
+        ns_progress_pause();
+        printf(FIELD "%s  %s  source=%s\n", "Download mode", transport.selected_payload,
+               transport.selected_framing, transport.capability_source);
+        report_field("Rate statistic", "single aggregate window");
+        report_field("RTT statistic", "idle median, loaded p90");
+        putchar('\n');
+        ns_progress_resume("idle latency");
+    }
     latency_result latency = idle_latency(&options, &transport);
+    if (options.text_mode) {
+        ns_progress_pause();
+        cf_rtt("Idle RTT", &latency, latency.median);
+        if (latency.available) printf(FIELD "%.3f ms\n", "Jitter", latency.jitter);
+        else report_field("Jitter", "N/A");
+        if (options.verbose) cf_samples("unloaded", &latency, NULL);
+        putchar('\n');
+        ns_progress_resume(options.upload_only ? "upload" : "download");
+    }
     latency_result download_loaded = {0};
     latency_result upload_loaded = {0};
     speed_result download = {0};
@@ -2598,10 +2636,22 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
     if (!options.upload_only) {
         download = direction(&options, &transport, false, &download_loaded);
     }
+    if (options.text_mode) {
+        ns_progress_pause();
+        cf_direction_report(&options, false, &download, &download_loaded, &latency);
+        ns_progress_resume(options.download_only ? "finishing" : "upload");
+    }
     if (!options.download_only) {
         upload = direction(&options, &transport, true, &upload_loaded);
     }
 
+    if (options.text_mode) {
+        ns_progress_pause();
+        cf_direction_report(&options, true, &upload, &upload_loaded, &latency);
+        cf_probes(&latency, &download_loaded, &upload_loaded);
+        putchar('\n');
+        ns_progress_resume(options.skip_packet ? "finishing" : "packet path");
+    }
     packet_result packet;
     if (options.skip_packet) {
         memset(&packet, 0, sizeof(packet));
@@ -2609,6 +2659,7 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
     } else {
         packet = loopback(&options);
     }
+    ns_progress_stop();
     print_result(&options, &transport, latency, download, upload,
                  download_loaded, upload_loaded, packet);
 

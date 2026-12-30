@@ -55,6 +55,7 @@ static void usage(const char *program)
     fprintf(stderr, "      --turn-username USER\n");
     fprintf(stderr, "      --turn-credential PASS\n");
     fprintf(stderr, "      --insecure         Disable TLS verification in Cloudflare mode\n");
+    fprintf(stderr, "      --no-spinner       Disable the terminal spinner\n");
     fprintf(stderr, "      --no-color         Accepted for compatibility (plain text is uncolored)\n");
     fprintf(stderr, "  -t, --timeout DURATION Total timeout (default: 60s)\n");
     fprintf(stderr, "  -V, --version          Show version and exit\n");
@@ -186,6 +187,8 @@ static int parse_args(int argc, char **argv, config_t *config)
                 return -1;
             }
             config->download_chunk_bytes = (int)parsed;
+        } else if (strcmp(argument, "--no-spinner") == 0) {
+            config->no_spinner = true;
         } else if (strcmp(argument, "--no-color") == 0) {
             config->no_color = true;
         } else if (strcmp(argument, "-t") == 0 || strcmp(argument, "--timeout") == 0) {
@@ -279,15 +282,14 @@ static int netspeed_strict_main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
 #endif
 
-    bool progress = ns_progress_start(&output);
+    if (output.text_mode) test.on_report = output_stage;
+    bool progress = ns_progress_start(&output, "metadata");
     if (progress) {
         speedtest_set_progress(&test, ns_progress_update);
         test.live_windows = true;
     }
     int status = speedtest_run(&test);
-    if (progress) {
-        ns_progress_stop();
-    }
+    ns_progress_stop();
     global_test = NULL;
     if (status != ERR_OK) {
         output_error(&output, speedtest_error(&test));
@@ -304,7 +306,6 @@ static int netspeed_strict_main(int argc, char **argv)
         output_quiet(results);
     } else {
         output_results(results);
-        output_verbose(&output, results);
     }
 
     speedtest_cleanup(&test);

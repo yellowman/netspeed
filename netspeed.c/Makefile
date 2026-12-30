@@ -38,6 +38,7 @@ unit-test:
 integration-test: build
 	PYTHONDONTWRITEBYTECODE=1 ${PYTHON} tests/test_client.py ./"${C_TARGET}"
 	PYTHONDONTWRITEBYTECODE=1 ${PYTHON} tests/cloudflare_fixture.py ./"${C_TARGET}"
+	PYTHONDONTWRITEBYTECODE=1 ${PYTHON} tests/test_progress.py ./"${C_TARGET}"
 
 packet-report-test:
 	env CC="${CC}" CPPFLAGS="${CPPFLAGS} -Itests/fake_rtc -DNETSPEED_HAVE_LIBDATACHANNEL=1 -DPACKET_LOSS_COUNT=4 -DPACKET_LOSS_INTERVAL_MS=0 -DPACKET_LOSS_DRAIN_MS=0" CFLAGS="${CFLAGS}" WARNFLAGS="${WARNFLAGS}" CSTD="${CSTD}" LDFLAGS="${LDFLAGS}" LDLIBS="${LDLIBS}" PKG_CONFIG="${PKG_CONFIG}" TARGET="tests/test_packet_report_process" WEBRTC=no WEBRTC_STATIC=no NETSPEED_DEBUG="${NETSPEED_DEBUG}" VERSION="${VERSION}" COMMIT="${COMMIT}" SOURCE_DATE="${SOURCE_DATE}" NETSPEED_TEST_SOURCE="tests/test_packet_report_process.c tests/fake_rtc/fake_rtc.c" ${SH} scripts/build.sh

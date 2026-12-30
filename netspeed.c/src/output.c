@@ -1,6 +1,7 @@
 /* Plain text uses an 18-column label, two spaces, then the reading.
  * Numeric results come first. Additional fields use short, named units. */
 #include "output.h"
+#include "progress.h"
 #include "json.h"
 #include "report.h"
 #include "stats.h"
@@ -12,7 +13,8 @@
 void output_init(output_t *out, const config_t *config)
 {
     *out = (output_t){.quiet = config->quiet, .verbose = config->verbose,
-                      .json_mode = config->json_output};
+                      .json_mode = config->json_output, .no_spinner = config->no_spinner,
+                      .text_mode = !config->quiet && !config->json_output && !config->csv_output};
 }
 
 void output_progress(const output_t *out, const char *stage,
@@ -91,13 +93,8 @@ static void probe_details(const results_t *r)
            r->latency_count, reused, websocket, r->latency_count - websocket);
 }
 
-void output_results(const results_t *r)
+static void metadata(const results_t *r)
 {
-    const summary_t *s = &r->summary;
-    const test_confidence_t *c = &r->test_confidence;
-    const packet_loss_result_t *p = &r->packet_loss;
-    report_header("netspeed", "netspeed-verified-v2", r->server_url,
-                  r->start_time_rfc3339, r->end_time - r->start_time);
     report_field("Server name", r->meta.hostname);
     report_field("Server site", r->meta.colo);
     report_field("Client IP", r->meta.client_ip);
@@ -119,39 +116,100 @@ void output_results(const results_t *r)
                m->download_payload, m->download_framing, m->download_chunk_bytes,
                m->download_flush ? "on" : "off");
     }
-    probe_details(r);
     report_field("Rate statistic", "p90 of verified windows");
     report_field("RTT statistic", "idle median, loaded p90");
-    if (c->sample_count.upload_windows)
-        report_field("Upload evidence", "server receipt");
-
     putchar('\n');
-    rate(r, "Download", "download", "window", s->download_mbps);
-    rate(r, "Upload", "upload", "window", s->upload_mbps);
-    latency(r, "Idle RTT", "unloaded", s->latency_unloaded_ms);
-    latency(r, "Download RTT", "download", s->latency_download_ms);
-    latency(r, "Upload RTT", "upload", s->latency_upload_ms);
-    if (s->latency_unloaded_ms > 0) printf(FIELD "%.3f ms\n", "Jitter", s->jitter_ms);
-    else report_field("Jitter", "N/A");
-    report_latency_change("Download delay", s->latency_unloaded_ms, s->latency_download_ms);
-    report_latency_change("Upload delay", s->latency_unloaded_ms, s->latency_upload_ms);
+}
 
-    putchar('\n');
-    rate(r, "Download 100kB", "download", "100kB", 0);
-    rate(r, "Download 1MB", "download", "1MB", 0);
-    rate(r, "Upload 100kB", "upload", "100kB", 0);
-    rate(r, "Upload 1MB", "upload", "1MB", 0);
-    for (int i = 0; i < r->throughput_count; i++) {
-        const throughput_sample_t *w = &r->throughput_samples[i];
-        if (strcmp(w->sample_kind, "window")) continue;
-        report_window(!strcmp(w->direction, "download") ? "Download" : "Upload",
-                      w->window_index + 1, w->mbps, w->duration_ms, w->concurrency,
-                      w->request_count, w->size_bytes, w->chunk_bytes);
+static void probes(const results_t *r, const char *condition)
+{
+    for (int i = 0; i < r->latency_count; i++) {
+        const latency_sample_t *s = &r->latency_samples[i];
+        if (strcmp(s->condition, condition)) continue;
+        printf(FIELD "%s  %.3f ms  %s  reused=%s  overlap=%s\n", "RTT probe",
+               s->condition, s->rtt_ms, s->probe_transport, s->connection_reused ? "yes" : "no",
+               s->load_overlapped ? "yes" : "no");
     }
-    transfer_totals(r, "download", "Download total");
-    transfer_totals(r, "upload", "Upload total");
+}
 
-    putchar('\n');
+static void baseline(const results_t *r, const throughput_sample_t *last, bool verbose)
+{
+    char label[40];
+    snprintf(label, sizeof(label), "%s %s",
+             !strcmp(last->direction, "download") ? "Download" : "Upload", last->profile);
+    rate(r, label, last->direction, last->profile, 0);
+    if (!verbose) return;
+    for (int i = 0; i < r->throughput_count; i++) {
+        const throughput_sample_t *s = &r->throughput_samples[i];
+        if (strcmp(s->direction, last->direction) || strcmp(s->profile, last->profile)) continue;
+        printf(FIELD "%s  %s  run=%d  %.2f Mbps  %.3f ms  bytes=%lld\n", "Baseline",
+               s->direction, s->profile, s->run_index + 1, s->mbps, s->duration_ms,
+               (long long)s->size_bytes);
+    }
+}
+
+void output_stage(report_stage_t stage, const results_t *r, const config_t *config)
+{
+    const summary_t *s = &r->summary;
+    const char *next = "metadata";
+    ns_progress_pause();
+    switch (stage) {
+    case REPORT_START:
+        report_header("netspeed", "netspeed-verified-v2", r->server_url, r->start_time_rfc3339);
+        break;
+    case REPORT_META:
+        metadata(r);
+        next = "idle latency";
+        break;
+    case REPORT_IDLE:
+        latency(r, "Idle RTT", "unloaded", s->latency_unloaded_ms);
+        if (s->latency_unloaded_ms > 0) printf(FIELD "%.3f ms\n", "Jitter", s->jitter_ms);
+        else report_field("Jitter", "N/A");
+        if (config->verbose) probes(r, "unloaded");
+        putchar('\n');
+        next = config->upload_only ? "upload" : "download";
+        break;
+    case REPORT_BASELINE:
+    case REPORT_WINDOW: {
+        const throughput_sample_t *w = &r->throughput_samples[r->throughput_count - 1];
+        next = w->direction;
+        if (stage == REPORT_BASELINE)
+            baseline(r, w, config->verbose);
+        else
+            report_window(!strcmp(w->direction, "download") ? "Download" : "Upload",
+                          w->window_index + 1, w->mbps, w->duration_ms, w->concurrency,
+                          w->request_count, w->size_bytes, w->chunk_bytes);
+        break;
+    }
+    case REPORT_DOWNLOAD:
+        rate(r, "Download", "download", "window", s->download_mbps);
+        latency(r, "Download RTT", "download", s->latency_download_ms);
+        report_latency_change("Download delay", s->latency_unloaded_ms, s->latency_download_ms);
+        transfer_totals(r, "download", "Download total");
+        if (config->verbose) probes(r, "download");
+        putchar('\n');
+        next = config->download_only ? "finishing" : "upload";
+        break;
+    case REPORT_UPLOAD:
+        rate(r, "Upload", "upload", "window", s->upload_mbps);
+        latency(r, "Upload RTT", "upload", s->latency_upload_ms);
+        report_latency_change("Upload delay", s->latency_unloaded_ms, s->latency_upload_ms);
+        transfer_totals(r, "upload", "Upload total");
+        if (!config->download_only) report_field("Upload evidence", "server receipt");
+        if (config->verbose) probes(r, "upload");
+        putchar('\n');
+        probe_details(r);
+        putchar('\n');
+        next = config->skip_packet_loss ? "finishing" : "packet path";
+        break;
+    }
+    ns_progress_resume(next);
+}
+
+void output_results(const results_t *r)
+{
+    const test_confidence_t *c = &r->test_confidence;
+    const packet_loss_result_t *p = &r->packet_loss;
     report_field("Packet topology", "server-peer");
     if (!r->packet_loss_present || p->unavailable) {
         report_field("Packet loss", "N/A");
@@ -184,25 +242,7 @@ void output_results(const results_t *r)
             !strcmp(c->warnings[i], "Directional packet-loss test incomplete")) continue;
         report_field("Warning", c->warnings[i]);
     }
-}
-
-void output_verbose(const output_t *out, const results_t *r)
-{
-    if (!out->verbose) return;
-    putchar('\n');
-    for (int i = 0; i < r->throughput_count; i++) {
-        const throughput_sample_t *s = &r->throughput_samples[i];
-        if (!strcmp(s->sample_kind, "window")) continue;
-        printf(FIELD "%s  %s  run=%d  %.2f Mbps  %.3f ms  bytes=%lld\n", "Baseline",
-               s->direction, s->profile, s->run_index + 1, s->mbps, s->duration_ms,
-               (long long)s->size_bytes);
-    }
-    for (int i = 0; i < r->latency_count; i++) {
-        const latency_sample_t *s = &r->latency_samples[i];
-        printf(FIELD "%s  %.3f ms  %s  reused=%s  overlap=%s\n", "RTT probe",
-               s->condition, s->rtt_ms, s->probe_transport, s->connection_reused ? "yes" : "no",
-               s->load_overlapped ? "yes" : "no");
-    }
+    report_duration(r->end_time - r->start_time);
 }
 
 void output_json(const results_t *results)

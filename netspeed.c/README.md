@@ -49,6 +49,14 @@ client-observed completion.
 ./netspeed --server http://localhost:8080 | awk '$1 == "Download" && $3 == "Mbps" {print $2}'
 ```
 
+The client flushes the header, idle latency, calibration, each completed
+window and direction totals to stdout as they become available. Duration
+appears at the end. If a run fails, completed rows stay visible and the
+process exits with a nonzero status.
+
+In text mode a terminal on stderr shows a rotating ASCII spinner and the
+current stage. Use `--no-spinner` to disable it while keeping live rows.
+Redirecting stderr, `--json`, `--csv` and `--quiet` also disable the spinner.
 Use `-v` for individual probes and transfers. `NETSPEED_PROGRESS=1` enables
 progress separately on stderr and `NETSPEED_PROGRESS=0` suppresses it.
 The text report has no colors or terminal controls. `--no-color` remains

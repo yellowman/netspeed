@@ -300,6 +300,11 @@ typedef struct {
     char server_url[MAX_URL_LEN];
 } results_t;
 
+typedef enum {
+    REPORT_START, REPORT_META, REPORT_IDLE, REPORT_BASELINE,
+    REPORT_WINDOW, REPORT_DOWNLOAD, REPORT_UPLOAD
+} report_stage_t;
+
 typedef struct {
     char server_url[MAX_URL_LEN];
     char access_token[MAX_TOKEN_LEN];
@@ -312,6 +317,7 @@ typedef struct {
     bool upload_only;
     bool skip_packet_loss;
     bool no_color;
+    bool no_spinner;
     int64_t timeout_ms;
     char download_payload[MAX_TRANSPORT_TOKEN];
     char download_framing[MAX_TRANSPORT_TOKEN];

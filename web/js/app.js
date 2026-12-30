@@ -43,6 +43,7 @@
         cacheElements();
         setupEventListeners();
         setupTheme();
+        setupMotion();
 
         // Check if viewing shared results
         const isSharedView = checkForSharedResults();
@@ -248,6 +249,30 @@
                 tooltip.classList.remove('visible');
             }
         }, true);
+    }
+
+    // Follow the browser until the user chooses a site-specific override.
+    function setupMotion() {
+        const button = document.querySelector('#motionToggle');
+        if (!button) return;
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const key = 'netspeed.motion';
+        let preference = localStorage.getItem(key);
+        function apply() {
+            const enabled = preference === null ? !reduced.matches : preference === 'on';
+            document.body.toggleAttribute('data-motion', enabled);
+            button.setAttribute('aria-pressed', String(enabled));
+            button.querySelector('span').textContent = enabled ? 'on' : 'off';
+        }
+        button.addEventListener('click', () => {
+            const enabled = !document.body.hasAttribute('data-motion');
+            preference = enabled === !reduced.matches ? null : enabled ? 'on' : 'off';
+            apply();
+            if (preference === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, preference);
+        });
+        reduced.addEventListener('change', apply);
+        apply();
     }
 
     /**

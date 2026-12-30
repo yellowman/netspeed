@@ -32,13 +32,17 @@ void report_field(const char *name, const char *value)
 }
 
 void report_header(const char *provider, const char *contract, const char *server,
-                   const char *started, double duration_ms)
+                   const char *started)
 {
     report_field("NetSpeed", NETSPEED_VERSION);
     report_field("Provider", provider);
     report_field("Contract", contract);
     report_field("Server", server);
     report_field("Started", started);
+}
+
+void report_duration(double duration_ms)
+{
     printf(FIELD "%.3f s\n", "Duration", duration_ms / 1000.0);
 }
 

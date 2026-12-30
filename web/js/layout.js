@@ -51,7 +51,10 @@
                 <a href="alternate.html" data-interface-link="alternate">Observatory</a>
                 <a href="phosphor.html" data-interface-link="phosphor">Phosphor</a>
             </nav>
-            <button class="text-button" id="themeToggle" aria-label="Toggle dark/light mode">${icon('sun')}${icon('moon')}</button>
+            <div class="nav-tools">
+                <button class="text-button" id="motionToggle" type="button" aria-label="Motion" aria-pressed="false">Motion <span>off</span></button>
+                <button class="text-button" id="themeToggle" aria-label="Toggle dark/light mode">${icon('sun')}${icon('moon')}</button>
+            </div>
         </header>`;
     }
 
@@ -64,9 +67,9 @@
         });
         // Separate the two ribbons so their crests can pass each other without
         // recalculating the curves on the measurement thread.
-        const ribbon = paths => `<svg preserveAspectRatio="none" viewBox="0 0 1440 360">
+        const ribbon = paths => `<div class="ribbon"><svg preserveAspectRatio="none" viewBox="0 0 1440 360">
             <g fill="none" stroke="url(#spectrum)" stroke-width=".85">${paths.join('')}</g>
-        </svg>`;
+        </svg></div>`;
         return `<div class="signal" aria-hidden="true">
             <svg width="0" height="0">
             <defs><linearGradient id="spectrum">
@@ -80,15 +83,19 @@
             ${ribbon(waves.slice(0, 20))}${ribbon(waves.slice(20))}
         </div>
         <div class="dial">
-            <svg class="scale dial-ticks" viewBox="0 0 300 300" aria-hidden="true">
-                <circle cx="150" cy="150" r="144" pathLength="120" stroke-dasharray=".16 .84" stroke-width="9"/>
-                <circle cx="150" cy="150" r="146" pathLength="12" stroke-dasharray=".023 .977" stroke-width="14"/>
-            </svg>
-            <svg class="scale dial-sweep" viewBox="0 0 300 300" aria-hidden="true">
-                <circle class="dial-track" cx="150" cy="150" r="129"/>
-                <circle class="dial-progress" cx="150" cy="150" r="129" pathLength="100" transform="rotate(-90 150 150)"/>
-                <path class="dial-pointer" d="M150 16v10"/>
-            </svg>
+            <div class="scale dial-ticks" aria-hidden="true">
+                <svg viewBox="0 0 300 300">
+                    <circle cx="150" cy="150" r="144" pathLength="120" stroke-dasharray=".16 .84" stroke-width="9"/>
+                    <circle cx="150" cy="150" r="146" pathLength="12" stroke-dasharray=".023 .977" stroke-width="14"/>
+                </svg>
+            </div>
+            <div class="scale dial-sweep" aria-hidden="true">
+                <svg viewBox="0 0 300 300">
+                    <circle class="dial-track" cx="150" cy="150" r="129"/>
+                    <circle class="dial-progress" cx="150" cy="150" r="129" pathLength="100" transform="rotate(-90 150 150)"/>
+                    <path class="dial-pointer" d="M150 16v10"/>
+                </svg>
+            </div>
             <button class="btn btn-primary" id="startTestBtn">${icon('play')}${icon('again')}<span>Run test</span></button>
             <div class="dial-live">
                 <span data-stage-label>Ready</span>
