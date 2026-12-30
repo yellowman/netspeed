@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <unistd.h>
 
 /* Keep a single pending reading even if the terminal is much slower than
  * the network. The writer releases the mutex before any formatting or I/O. */
@@ -43,7 +42,7 @@ bool ns_progress_start(output_t *output)
     const char *env = getenv("NETSPEED_PROGRESS");
     bool enabled = env && *env
         ? strcmp(env, "0") && strcasecmp(env, "false") && strcasecmp(env, "no")
-        : output->verbose || isatty(STDERR_FILENO);
+        : output->verbose;
     if (!enabled || output->quiet) return false;
     stopping = false;
     return pthread_create(&writer, NULL, progress_writer, output) == 0;

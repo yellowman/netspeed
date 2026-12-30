@@ -462,3 +462,38 @@ test('Phosphor keeps the README typeface and character cells from ready through 
     await expect(page.locator('body')).toHaveAttribute('data-columns', '40');
     await expect(page.locator('svg, canvas, .leaflet-container')).toHaveCount(0);
 });
+
+test('Standard spins in opposite directions, then keeps just the waves moving', async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await boundedMeasurement(page, '/');
+    expect(await page.evaluate(() => window.crossOriginIsolated)).toBe(true);
+    const sweep = page.locator('.dial-sweep');
+    const ticks = page.locator('.dial-ticks');
+    const waves = page.locator('.signal svg[viewBox]');
+    await expect(sweep).toHaveCSS('animation-name', 'none');
+    await expect(waves.first()).toHaveCSS('animation-name', 'none');
+    await page.locator('#startTestBtn').click();
+    await expect(sweep).toHaveCSS('animation-name', 'dial-spin');
+    await expect(sweep).toHaveCSS('animation-direction', 'normal');
+    await expect(ticks).toHaveCSS('animation-direction', 'reverse');
+    await expect(waves).toHaveCount(2);
+    await expect(waves.first()).toHaveCSS('animation-name', 'wave-drift');
+    await expect(waves.last()).toHaveCSS('animation-name', 'wave-drift');
+    await expect(page.locator('.dial-live')).toHaveCSS('transform', 'none');
+    await expect(page.locator('#progressStatus')).toHaveText('Test complete', { timeout: 75_000 });
+    await expect(sweep).toBeVisible();
+    await expect(ticks).toBeVisible();
+    await expect(sweep).toHaveCSS('animation-name', 'none');
+    await expect(ticks).toHaveCSS('animation-name', 'none');
+    await expect(waves.first()).toHaveCSS('animation-name', 'wave-drift');
+    await expect(page.locator('#startTestBtn')).toHaveText('Run again');
+    for (const width of [1440, 390, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(page.locator('#startTestBtn')).toBeInViewport();
+        await expect(page.locator('#downloadResultsBtn')).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(waves.first()).toHaveCSS('animation-name', 'none');
+});

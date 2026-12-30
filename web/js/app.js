@@ -5,6 +5,15 @@
 (function() {
     'use strict';
 
+    const phosphor = document.body.dataset.interface === 'phosphor';
+    const dash = phosphor ? '-' : '—';
+    const separator = phosphor ? ' | ' : ' · ';
+    const ellipsis = phosphor ? '...' : '…';
+    const plusMinus = phosphor ? '+/-' : '±';
+    const trendArrows = phosphor
+        ? { stable: '=', improving: '^', degrading: 'v' }
+        : { stable: '→', improving: '↑', degrading: '↓' };
+
     // Application state
     const state = {
         meta: null,
@@ -384,6 +393,7 @@
         if (!state.isRunning) return;
 
         state.isPaused = !state.isPaused;
+        document.body.toggleAttribute('data-paused', state.isPaused);
 
         if (state.isPaused) {
             SpeedTest.pause();
@@ -430,7 +440,7 @@
         // Reset displayed evidence along with the underlying measurement state.
         state.httpTransport = null;
         updateTransportEvidence(null);
-        const ph = '<span class="placeholder" aria-label="Not measured">—</span>';
+        const ph = `<span class="placeholder" aria-label="Not measured">${dash}</span>`;
         for (const el of [elements.downloadValue, elements.uploadValue, elements.latencyValue, elements.jitterValue, elements.packetLossValue]) {
             el?.classList.remove('metric-unavailable', 'error');
         }
@@ -479,7 +489,7 @@
             'connectionPath', 'webrtcConnectionBadge', 'webrtcProtocol', 'iceRtt', 'burstCount',
             'maxBurst', 'avgBurst', 'lossTypeBadge', 'overallScore', 'scoreGrade', 'scoreDescription']) {
             const node = document.getElementById(id);
-            if (node) node.textContent = '—';
+            if (node) node.textContent = dash;
         }
         for (const id of ['sampleCountDetail', 'variabilityDetail', 'timingDetail', 'connectionDetail', 'confidenceBadge']) {
             const node = document.getElementById(id);
@@ -491,7 +501,7 @@
         }
         if (elements.confidenceWarnings) elements.confidenceWarnings.innerHTML = '';
         if (elements.lossTimeline) elements.lossTimeline.innerHTML = '';
-        if (elements.measureTime) elements.measureTime.textContent = 'Measuring…';
+        if (elements.measureTime) elements.measureTime.textContent = 'Measuring' + ellipsis;
     }
 
     /**
@@ -499,6 +509,7 @@
      */
     function updateUIState(uiState) {
         document.body.dataset.runState = uiState;
+        document.body.removeAttribute('data-paused');
         const isRunning = uiState === 'running';
         const isComplete = uiState === 'complete';
         const isFailed = uiState === 'failed';
@@ -629,7 +640,7 @@
             'download': 'Testing download speed...',
             'upload': 'Testing upload speed...',
             'loaded-latency': 'Measuring loaded latency...',
-            'packet-loss': 'Connecting to TURN…'
+            'packet-loss': 'Connecting to TURN' + ellipsis
         };
 
         if (elements.progressText) {
@@ -771,7 +782,7 @@
         // Update main status text with packet loss progress
         if (elements.progressStatus) {
             elements.progressStatus.textContent = sent === total
-                ? 'Waiting for acknowledgements…'
+                ? 'Waiting for acknowledgements' + ellipsis
                 : `Testing packet delivery (${sent}/${total})`;
         }
 
@@ -917,13 +928,15 @@
         }
 
         if (elements.clientNetwork) {
-            // Handle unknown/local network gracefully
+            elements.clientNetwork.title = state.meta.geoIpLookupIp
+                ? `Network estimated from server IP ${state.meta.geoIpLookupIp}`
+                : '';
             if (state.meta.asOrganization && state.meta.asOrganization !== 'Unknown' && state.meta.asn > 0) {
                 elements.clientNetwork.textContent = `${state.meta.asOrganization} (AS${state.meta.asn})`;
             } else if (state.meta.asn > 0) {
                 elements.clientNetwork.textContent = `AS${state.meta.asn}`;
             } else {
-                elements.clientNetwork.textContent = 'Local Network';
+                elements.clientNetwork.textContent = 'Unknown';
             }
         }
 
@@ -943,6 +956,7 @@
             if (state.meta.region && state.meta.region !== 'Unknown') parts.push(state.meta.region);
             if (state.meta.country) parts.push(state.meta.country);
             elements.clientLocation.textContent = parts.length > 0 ? parts.join(', ') : 'Unknown';
+            if (parts.length && state.meta.geoIpLookupIp) elements.clientLocation.textContent += ' (server estimate)';
         }
 
         if (elements.clientTimezone) {
@@ -1132,14 +1146,14 @@
             strokeWidth: 1.5, animate, samples, direction
         });
         const caption = container.closest('figure')?.querySelector('figcaption > span');
-        if (caption) caption.textContent = `${windows.length ? 'Load windows' : 'Transfer samples'} · Mbps`;
+        if (caption) caption.textContent = `${windows.length ? 'Load windows' : 'Transfer samples'}${separator}Mbps`;
         updateTransferRange(direction, speeds);
     }
 
     function updateTransferRange(direction, samples) {
         const node = document.getElementById(`${direction}Range`);
         const valid = samples.filter(Number.isFinite);
-        if (node && valid.length) node.textContent = `${Math.min(...valid).toFixed(1)}–${Math.max(...valid).toFixed(1)} Mbps`;
+        if (node && valid.length) node.textContent = `${Math.min(...valid).toFixed(1)}${phosphor ? '-' : '–'}${Math.max(...valid).toFixed(1)} Mbps`;
     }
 
     function updateTransportEvidence(evidence) {
@@ -1151,11 +1165,11 @@
         const selection = evidence?.selection;
         const checks = evidence?.responseVerifications;
         set('evidenceTransport', latency?.probeTransport || 'Not measured');
-        set('evidenceReuse', latency ? `${latency.verifiedReusedSamples ?? 0} verified · ${latency.unobservableReuseSamples ?? 0} unobservable` : 'Not measured');
-        set('evidenceDiscarded', latency ? `${latency.discardedColdAttempts ?? 0} cold · ${latency.discardedUnverifiableAttempts ?? 0} unverified · ${latency.webSocket?.timingResolutionLimitedMessages ?? 0} below resolution` : 'Not measured');
+        set('evidenceReuse', latency ? `${latency.verifiedReusedSamples ?? 0} verified${separator}${latency.unobservableReuseSamples ?? 0} unobservable` : 'Not measured');
+        set('evidenceDiscarded', latency ? `${latency.discardedColdAttempts ?? 0} cold${separator}${latency.discardedUnverifiableAttempts ?? 0} unverified${separator}${latency.webSocket?.timingResolutionLimitedMessages ?? 0} below resolution` : 'Not measured');
         set('evidenceFallback', latency ? (latency.fallbackUsed ? latency.fallbackReason || 'HTTP fallback used' : 'Not used') : 'Not measured');
         set('evidencePayload', selection ? `${selection.downloadPayload} / ${selection.downloadFraming}` : 'Not measured');
-        set('evidenceVerification', checks ? `DL ${checks.download ?? 0} · UL ${checks.upload ?? 0} · RTT ${checks.latency ?? 0}` : 'Not measured');
+        set('evidenceVerification', checks ? `DL ${checks.download ?? 0}${separator}UL ${checks.upload ?? 0}${separator}RTT ${checks.latency ?? 0}` : 'Not measured');
     }
 
     /**
@@ -1422,7 +1436,7 @@
                 : 'Transaction N/A'];
             if (Number.isFinite(forwardLoss)) parts.push(`forward ${forwardLoss.toFixed(2)}%`);
             if (Number.isFinite(reverseLoss)) parts.push(`reverse ACK ${reverseLoss.toFixed(2)}%`);
-            elements.packetLossDetail.textContent = parts.join(' · ');
+            elements.packetLossDetail.textContent = parts.join(separator);
         }
 
         if (elements.packetsReceived) {
@@ -2242,21 +2256,20 @@
         // Update bandwidth estimation display
         const bw = results.bandwidthEstimate;
         if (bw) {
-            const trendArrows = { 'stable': '→', 'improving': '↑', 'degrading': '↓' };
             if (elements.downloadTrend) {
-                elements.downloadTrend.textContent = `${trendArrows[bw.downloadTrend] || '→'} ${bw.downloadTrend}`;
+                elements.downloadTrend.textContent = `${trendArrows[bw.downloadTrend] || trendArrows.stable} ${bw.downloadTrend}`;
                 elements.downloadTrend.className = `bandwidth-trend ${bw.downloadTrend}`;
             }
             if (elements.downloadPeak) elements.downloadPeak.textContent = `${bw.downloadPeakMbps.toFixed(1)} Mbps`;
             if (elements.downloadSustained) elements.downloadSustained.textContent = `${bw.downloadSustainedMbps.toFixed(1)} Mbps`;
-            if (elements.downloadVariability) elements.downloadVariability.textContent = `±${(bw.downloadVariability * 100).toFixed(0)}%`;
+            if (elements.downloadVariability) elements.downloadVariability.textContent = `${plusMinus}${(bw.downloadVariability * 100).toFixed(0)}%`;
             if (elements.uploadTrend) {
-                elements.uploadTrend.textContent = `${trendArrows[bw.uploadTrend] || '→'} ${bw.uploadTrend}`;
+                elements.uploadTrend.textContent = `${trendArrows[bw.uploadTrend] || trendArrows.stable} ${bw.uploadTrend}`;
                 elements.uploadTrend.className = `bandwidth-trend ${bw.uploadTrend}`;
             }
             if (elements.uploadPeak) elements.uploadPeak.textContent = `${bw.uploadPeakMbps.toFixed(1)} Mbps`;
             if (elements.uploadSustained) elements.uploadSustained.textContent = `${bw.uploadSustainedMbps.toFixed(1)} Mbps`;
-            if (elements.uploadVariability) elements.uploadVariability.textContent = `±${(bw.uploadVariability * 100).toFixed(0)}%`;
+            if (elements.uploadVariability) elements.uploadVariability.textContent = `${plusMinus}${(bw.uploadVariability * 100).toFixed(0)}%`;
         }
 
         // Update test confidence display
@@ -2566,15 +2579,9 @@
     function updateBandwidthEstimationDisplay(bandwidth) {
         if (!bandwidth) return;
 
-        const trendArrows = {
-            'stable': '→',
-            'improving': '↑',
-            'degrading': '↓'
-        };
-
         // Download
         if (elements.downloadTrend) {
-            elements.downloadTrend.textContent = `${trendArrows[bandwidth.downloadTrend] || '→'} ${bandwidth.downloadTrend}`;
+            elements.downloadTrend.textContent = `${trendArrows[bandwidth.downloadTrend] || trendArrows.stable} ${bandwidth.downloadTrend}`;
             elements.downloadTrend.className = `bandwidth-trend ${bandwidth.downloadTrend}`;
         }
         if (elements.downloadPeak) {
@@ -2584,12 +2591,12 @@
             elements.downloadSustained.textContent = `${bandwidth.downloadSustainedMbps.toFixed(1)} Mbps`;
         }
         if (elements.downloadVariability) {
-            elements.downloadVariability.textContent = `±${(bandwidth.downloadVariability * 100).toFixed(0)}%`;
+            elements.downloadVariability.textContent = `${plusMinus}${(bandwidth.downloadVariability * 100).toFixed(0)}%`;
         }
 
         // Upload
         if (elements.uploadTrend) {
-            elements.uploadTrend.textContent = `${trendArrows[bandwidth.uploadTrend] || '→'} ${bandwidth.uploadTrend}`;
+            elements.uploadTrend.textContent = `${trendArrows[bandwidth.uploadTrend] || trendArrows.stable} ${bandwidth.uploadTrend}`;
             elements.uploadTrend.className = `bandwidth-trend ${bandwidth.uploadTrend}`;
         }
         if (elements.uploadPeak) {
@@ -2599,7 +2606,7 @@
             elements.uploadSustained.textContent = `${bandwidth.uploadSustainedMbps.toFixed(1)} Mbps`;
         }
         if (elements.uploadVariability) {
-            elements.uploadVariability.textContent = `±${(bandwidth.uploadVariability * 100).toFixed(0)}%`;
+            elements.uploadVariability.textContent = `${plusMinus}${(bandwidth.uploadVariability * 100).toFixed(0)}%`;
         }
     }
 
@@ -2671,9 +2678,9 @@
         }
         if (elements.variabilityDetail) {
             elements.variabilityDetail.textContent =
-                `DL: ±${Number(variability.download || 0).toFixed(0)}%, ` +
-                `UL: ±${Number(variability.upload || 0).toFixed(0)}%, ` +
-                `RTT: ±${Number(variability.latency || 0).toFixed(0)}%`;
+                `DL: ${plusMinus}${Number(variability.download || 0).toFixed(0)}%, ` +
+                `UL: ${plusMinus}${Number(variability.upload || 0).toFixed(0)}%, ` +
+                `RTT: ${plusMinus}${Number(variability.latency || 0).toFixed(0)}%`;
         }
 
         const timing = metrics.timingAccuracy || {};

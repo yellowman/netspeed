@@ -49,6 +49,10 @@ const limitedNotes = Evidence.measurementNotes({
 assert.equal(limitedNotes.length, 2);
 assert.match(limitedNotes.join(' '), /limited 8 latency samples/);
 assert.match(limitedNotes.join(' '), /TURN relay is not configured/);
+assert.deepEqual(Evidence.measurementNotes({
+    latencySamples: [{condition: 'unloaded', rttMs: 0.2}],
+    httpTransport: {latency: {webSocket: {timingResolutionLimitedMessages: 1}}}
+}), [], 'one unresolved transport warmup is not a measured RTT');
 assert.deepEqual(Evidence.measurementNotes(null), []);
 assert.deepEqual(Evidence.measurementNotes({}), []);
 assert.ok(Evidence.fields(input.meta).some(([key, value]) => key.endsWith('enabled') && value === 'false'));

@@ -98,7 +98,7 @@ type Config struct {
 	MaxTurnTTL  int64
 
 	// EmbeddedTurn enables the built-in TURN server. It is opt-in and defaults
-	// to loopback-only. Non-loopback listeners require an explicit public IP.
+	// to loopback unless netspeedd has a specific HTTP listen IP.
 	EmbeddedTurn         bool
 	EmbeddedTurnAddr     string
 	EmbeddedTurnPublicIP string

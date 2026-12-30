@@ -106,6 +106,14 @@ func New(cfg Config) (*Server, error) {
 		Address:      relayBindAddress,
 	}
 
+	// The embedded peer runs on this host. When the listener and advertised
+	// IP are the same, only allow relay permissions to that address. Keep
+	// separate bind/advertised IPs available for explicit NAT configurations.
+	var permission pionturn.PermissionHandler
+	if !relayIP.IsLoopback() && udpAddr.IP.Equal(relayIP) {
+		permission = func(_ net.Addr, peer net.IP) bool { return peer.Equal(relayIP) }
+	}
+
 	turnServer, err := pionturn.NewServer(pionturn.ServerConfig{
 		Realm: cfg.Realm,
 		AuthHandler: func(attributes *pionturn.RequestAttributes) (string, []byte, bool) {
@@ -134,6 +142,7 @@ func New(cfg Config) (*Server, error) {
 		PacketConnConfigs: []pionturn.PacketConnConfig{
 			{
 				PacketConn:            metered,
+				PermissionHandler:     permission,
 				RelayAddressGenerator: relayAddressGenerator,
 			},
 		},

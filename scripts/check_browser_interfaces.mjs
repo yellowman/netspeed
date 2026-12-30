@@ -119,12 +119,23 @@ try {
                 document.dispatchEvent(new MouseEvent('mouseleave'));
                 assert(ids.length === new Set(ids).size, 'duplicate DOM IDs');
                 assert(document.documentElement.scrollWidth <= innerWidth, 'horizontal overflow');
+                if (document.body.dataset.interface === 'phosphor') {
+                    assert(!/[—–…]/.test(document.body.innerText), 'nonterminal punctuation in Phosphor results');
+                }
                 const line = document.querySelector('#downloadSparkline .sparkline-line');
                 if (document.body.dataset.interface === 'phosphor') assert(document.querySelector('#downloadSparkline .terminal-plot')?.textContent.includes('*'), 'missing terminal plot');
                 else assert(line && getComputedStyle(line).stroke !== 'none', 'missing throughput line');
                 assert(document.querySelector('#measurementNotes').hidden, 'spurious warning strip');
                 assert(document.querySelector('#detailsWorkspace').open === (document.body.dataset.interface === 'alternate'), 'wrong initial details state');
                 if (document.body.dataset.interface === 'alternate') {
+                    for (const pane of document.querySelectorAll('#inspectorContent, .evidence-inspector, .evidence-table-scroll')) {
+                        assert(pane.scrollWidth <= pane.clientWidth && pane.scrollHeight <= pane.clientHeight + 1,
+                            'clipped Observatory content in ' + (pane.id || pane.className));
+                    }
+                    for (const state of document.querySelectorAll('[data-stage-state], .stage-marker')) {
+                        assert(!getComputedStyle(state, '::before').content.includes('✓') &&
+                            !getComputedStyle(state, '::after').content.includes('✓'), 'unexpected stage checkmark');
+                    }
                     const readout = document.querySelector('.instrument-readout');
                     assert(readout && !document.querySelector('.primary-metrics'), 'Observatory must not reuse the Standard hero');
                     assert(document.querySelector('#inspectorTitle').textContent === 'Download / evidence', 'initial Download inspector');

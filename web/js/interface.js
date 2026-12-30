@@ -112,7 +112,7 @@
       if (outcome === 'running') node.classList.add('is-active');
       if (outcome === 'succeeded') node.classList.add('is-complete');
       const label = node.dataset.label || node.querySelector('b')?.textContent || STAGE_LABELS[stage] || stage;
-      node.setAttribute('aria-label', `${label}: ${outcome}${detail ? ` — ${detail}` : ''}`);
+      node.setAttribute('aria-label', `${label}: ${outcome}${detail ? ` - ${detail}` : ''}`);
       node.title = detail || outcome;
       const stateNode = node.querySelector('[data-stage-state]');
       if (stateNode) stateNode.textContent = { succeeded: 'Complete', unavailable: 'Unavailable', failed: 'Failed', running: 'Running', pending: 'Pending' }[outcome];

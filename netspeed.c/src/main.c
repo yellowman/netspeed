@@ -55,7 +55,7 @@ static void usage(const char *program)
     fprintf(stderr, "      --turn-username USER\n");
     fprintf(stderr, "      --turn-credential PASS\n");
     fprintf(stderr, "      --insecure         Disable TLS verification in Cloudflare mode\n");
-    fprintf(stderr, "      --no-color         Disable terminal colors\n");
+    fprintf(stderr, "      --no-color         Accepted for compatibility (plain text is uncolored)\n");
     fprintf(stderr, "  -t, --timeout DURATION Total timeout (default: 60s)\n");
     fprintf(stderr, "  -V, --version          Show version and exit\n");
     fprintf(stderr, "  -h, --help             Show this help\n\n");
@@ -279,7 +279,6 @@ static int netspeed_strict_main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
 #endif
 
-    output_header(&output, config.server_url);
     bool progress = ns_progress_start(&output);
     if (progress) {
         speedtest_set_progress(&test, ns_progress_update);
@@ -288,7 +287,6 @@ static int netspeed_strict_main(int argc, char **argv)
     int status = speedtest_run(&test);
     if (progress) {
         ns_progress_stop();
-        output_clear_progress(&output);
     }
     global_test = NULL;
     if (status != ERR_OK) {
@@ -305,7 +303,7 @@ static int netspeed_strict_main(int argc, char **argv)
     } else if (config.quiet) {
         output_quiet(results);
     } else {
-        output_results(&output, results);
+        output_results(results);
         output_verbose(&output, results);
     }
 

@@ -258,6 +258,7 @@ typedef struct {
 typedef struct {
     char hostname[MAX_HOSTNAME_LEN];
     char client_ip[64];
+    char geoip_lookup_ip[64];
     char http_protocol[16];
     int asn;
     char as_organization[128];

@@ -17,6 +17,7 @@ type MeasurementCapabilities = measurementhttp.Capabilities
 type ClientMeta struct {
 	Hostname                        string                   `json:"hostname"`
 	ClientIP                        string                   `json:"clientIp"`
+	GeoIPLookupIP                   string                   `json:"geoIpLookupIp,omitempty"`
 	HTTPProtocol                    string                   `json:"httpProtocol"`
 	ASN                             int                      `json:"asn"`
 	ASOrg                           string                   `json:"asOrganization"`

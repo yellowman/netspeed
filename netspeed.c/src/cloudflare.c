@@ -2353,6 +2353,25 @@ static const char *number_or_na(bool available, double value, char *buffer_value
     return buffer_value;
 }
 
+static void print_text_speed(const char *label, speed_result result)
+{
+    if (!result.available)
+        printf("%-18s  N/A\n", label);
+    else
+        printf("%-18s  %.2f Mbps  %.0f ms  bytes=%" PRIu64 "  n=%zu\n",
+               label, result.mbps, result.window_seconds * 1000,
+               result.window_bytes, result.samples.n);
+}
+
+static void print_text_rtt(const char *label, latency_result result, double rtt)
+{
+    if (!result.available)
+        printf("%-18s  N/A\n", label);
+    else
+        printf("%-18s  %.3f ms  n=%zu  median=%.3f  p90=%.3f\n",
+               label, rtt, result.samples.n, result.median, result.p90);
+}
+
 static void print_result(const cf_options *options, const cf_transport *transport,
                          latency_result latency, speed_result download,
                          speed_result upload, latency_result download_loaded,
@@ -2405,30 +2424,26 @@ static void print_result(const cf_options *options, const cf_transport *transpor
                number_or_na(packet.available, packet.loss, d, sizeof(d)));
         return;
     }
-    printf("Provider:             cloudflare\n"
-           "Measurement contract: cloudflare-http-v2\n"
-           "HTTP download mode:   %s / %s (%s)\n"
-           "Latency connection:   reused=%s; warm=%d; discarded-cold=%d\n"
-           "Packet topology:      turn-loopback\n"
-           "Latency:              %s ms\n"
-           "Download:             %s Mbps\n"
-           "Upload:               %s Mbps (client-observed-complete-body)\n"
-           "Loaded latency down:  %s ms p90\n"
-           "Loaded latency up:    %s ms p90\n"
-           "Packet loss:          %s %%\n",
+    printf("Provider            cloudflare\n"
+           "Contract            cloudflare-http-v2\n"
+           "Download mode       %s  %s  source=%s\n"
+           "Latency transport   HTTP  reused=%s  warm=%d  discarded_cold=%d\n\n",
            transport->selected_payload, transport->selected_framing,
-           transport->capability_source,
-           latency.connection_reused ? "true" : "false",
-           latency.warm_samples, latency.discarded_cold_attempts,
-           number_or_na(latency.available, latency.median, a, sizeof(a)),
-           number_or_na(download.available, download.mbps, b, sizeof(b)),
-           number_or_na(upload.available, upload.mbps, c, sizeof(c)),
-           number_or_na(download_loaded.available, download_loaded.p90, d, sizeof(d)),
-           number_or_na(upload_loaded.available, upload_loaded.p90, e, sizeof(e)),
-           number_or_na(packet.available, packet.loss, f, sizeof(f)));
-    if (!packet.available) {
-        printf("Packet test:          unavailable (%s)\n", packet.reason);
-    }
+           transport->capability_source, latency.connection_reused ? "yes" : "no",
+           latency.warm_samples, latency.discarded_cold_attempts);
+    print_text_speed("Download", download);
+    print_text_speed("Upload", upload);
+    if (upload.available) puts("Upload evidence     client-observed-complete-body");
+    print_text_rtt("Idle RTT", latency, latency.median);
+    print_text_rtt("Download RTT", download_loaded, download_loaded.p90);
+    print_text_rtt("Upload RTT", upload_loaded, upload_loaded.p90);
+    if (latency.available) printf("Jitter              %.3f ms\n", latency.jitter);
+    puts("\nPacket topology     turn-loopback");
+    if (packet.available)
+        printf("Packet loss         %.2f %%  sent=%d  received=%d\n",
+               packet.loss, packet.sent, packet.received);
+    else
+        printf("Packet loss         N/A\nPacket test         %s\n", packet.reason);
 }
 
 static void free_latency_result(latency_result *result)

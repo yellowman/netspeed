@@ -69,8 +69,8 @@ const locations = [
 
 const captures = [
   { html: 'index.html', file: 'standard-ready.png', ready: true, width: 1440, height: 900, clipHeight: 900 },
-  { html: 'index.html', file: 'standard.png', width: 1440, height: 1660, clipHeight: 1660 },
-  { html: 'alternate.html', file: 'observatory.png', width: 1440, height: 1840, clipHeight: 1792 },
+  { html: 'index.html', file: 'standard.png', width: 1440, height: 2100, clipHeight: 2100 },
+  { html: 'alternate.html', file: 'observatory.png', width: 1440, height: 2000, clipHeight: 2000 },
   { html: 'phosphor.html', file: 'phosphor.png', width: 1440, height: 1200, clipHeight: 1120 }
 ];
 

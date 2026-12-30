@@ -257,6 +257,13 @@ func (s *Server) staticFileHandler(files http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		// Let secure browser contexts use the finer clock for short RTTs.
+		// Apply this to the UI documents, including the -web-dir copies.
+		switch path {
+		case "/", "/index.html", "/alternate.html", "/phosphor.html":
+			w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+			w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
+		}
 		files.ServeHTTP(w, r)
 	})
 }

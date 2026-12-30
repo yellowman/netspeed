@@ -485,6 +485,18 @@ async function testSummaryAndConfidenceParity() {
     assert.equal(limited.metrics.timingAccuracy.accurate, false);
     assert.equal(limited.overallScore, 90);
     assert(!limited.warnings.includes('Some measurements used fallback timing'));
+    const short = hooks.assessTestConfidence(throughputSamples, [
+        ...websocketLatency.filter(s => s.condition !== 'unloaded'),
+        ...Array.from({ length: 20 }, (_, i) => ({
+            condition: 'unloaded', timingSource: 'websocket-message',
+            timingResolutionLimited: i < 12, rttMs: i < 12 ? null : 1
+        }))
+    ], packetLoss);
+    assert.equal(short.metrics.sampleCount.adequate, false);
+    assert.equal(short.metrics.sampleCount.unloadedLatency, 8);
+    assert.equal(short.overallScore, 70);
+    assert.match(short.warnings.join(' '), /8 of 10 measurable idle RTTs/);
+    assert.doesNotMatch(short.warnings.join(' '), /download windows|upload windows/);
     websocketLatency[1].timingSource = 'manual';
     assert(hooks.assessTestConfidence(throughputSamples, websocketLatency, packetLoss).warnings.includes('Some measurements used fallback timing'));
 }

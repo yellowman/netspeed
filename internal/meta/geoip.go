@@ -7,11 +7,39 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 
 	"github.com/oschwald/geoip2-golang"
 
 	"github.com/yellowman/netspeed/internal/clientaddr"
 )
+
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+func privateClient(ip netip.Addr) bool {
+	return ip.IsPrivate() || sharedAddressSpace.Contains(ip)
+}
+
+// lookupAddress selects only the MaxMind key. Keep the resolved client IP
+// for identity, quotas, logs and reports. Use the local end of this actual
+// connection, even for wildcard listeners. Never trust Host for this.
+func lookupAddress(r *http.Request, m *ClientMeta) net.IP {
+	client, err := netip.ParseAddr(m.ClientIP)
+	if err != nil {
+		return nil
+	}
+	client = client.Unmap()
+	if privateClient(client) {
+		if local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+			server := local.AddrPort().Addr().Unmap()
+			if server.IsGlobalUnicast() && !privateClient(server) {
+				m.GeoIPLookupIP = server.String()
+				return server.AsSlice()
+			}
+		}
+	}
+	return client.AsSlice()
+}
 
 // GeoIPProvider looks up ASN/organization info from MaxMind GeoLite2-ASN database.
 type GeoIPProvider struct {
@@ -65,7 +93,7 @@ func (p *GeoIPProvider) MetaFor(r *http.Request) ClientMeta {
 	}
 
 	// Look up ASN from IP
-	ip := net.ParseIP(clientIP)
+	ip := lookupAddress(r, &meta)
 	if ip == nil {
 		log.Printf("GeoIP: failed to parse IP: %s", clientIP)
 		return meta
@@ -73,7 +101,7 @@ func (p *GeoIPProvider) MetaFor(r *http.Request) ClientMeta {
 
 	asn, err := p.db.ASN(ip)
 	if err != nil {
-		log.Printf("GeoIP: ASN lookup failed for %s: %v", clientIP, err)
+		log.Printf("GeoIP: ASN lookup failed for %s: %v", ip, err)
 		return meta
 	}
 
@@ -158,7 +186,7 @@ func (p *CityGeoIPProvider) MetaFor(r *http.Request) ClientMeta {
 		Timezone:   "",
 	}
 
-	ip := net.ParseIP(clientIP)
+	ip := lookupAddress(r, &meta)
 	if ip == nil {
 		log.Printf("GeoIP: failed to parse IP: %s", clientIP)
 		return meta
@@ -171,7 +199,7 @@ func (p *CityGeoIPProvider) MetaFor(r *http.Request) ClientMeta {
 			meta.ASN = int(asn.AutonomousSystemNumber)
 			meta.ASOrg = asn.AutonomousSystemOrganization
 		} else {
-			log.Printf("GeoIP: ASN lookup failed for %s: %v", clientIP, err)
+			log.Printf("GeoIP: ASN lookup failed for %s: %v", ip, err)
 		}
 	}
 
@@ -201,7 +229,7 @@ func (p *CityGeoIPProvider) MetaFor(r *http.Request) ClientMeta {
 				meta.Timezone = city.Location.TimeZone
 			}
 		} else {
-			log.Printf("GeoIP: city lookup failed for %s: %v", clientIP, err)
+			log.Printf("GeoIP: city lookup failed for %s: %v", ip, err)
 		}
 	}
 

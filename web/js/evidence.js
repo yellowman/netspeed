@@ -2,6 +2,10 @@
 (function (root) {
     'use strict';
     const names = { overview: 'Overview', throughput: 'Throughput', latency: 'Latency', packet: 'Packet delivery', transport: 'Transport & verification', raw: 'Raw evidence' };
+    const phosphor = root.document?.body?.dataset.interface === 'phosphor';
+    const separator = phosphor ? ' | ' : ' · ';
+    const arrow = phosphor ? ' -> ' : ' → ';
+    const dash = phosphor ? '-' : '—';
     let result = null;
     let liveEvents = [];
     let eventFrame = null;
@@ -36,13 +40,18 @@
 
     function measurementNotes(data) {
         if (!data) return [];
-        const limited = (data.latencySamples || []).filter(sample => sample.timingResolutionLimited).length || data.httpTransport?.latency?.webSocket?.timingResolutionLimitedMessages || 0;
+        // The transport counter includes warmups. Only measured echoes belong
+        // in notes about excluded samples.
+        const limited = (data.latencySamples || []).filter(sample => sample.timingResolutionLimited).length;
         const notes = (data.testConfidence?.warnings || []).map(String).filter(warning => {
             if (data.packetLoss?.unavailable && warning === 'Directional packet-loss test incomplete') return false;
             if (limited && warning === 'Browser timer resolution limited some latency samples') return false;
             return true;
         });
-        if (limited) notes.push(`Browser timer resolution limited ${limited} latency sample${limited === 1 ? '' : 's'}. Excluded from RTT statistics.`);
+        if (limited) {
+            const hint = globalThis.isSecureContext === false ? ' HTTPS can give the browser a finer clock.' : '';
+            notes.push(`Browser timer resolution limited ${limited} latency sample${limited === 1 ? '' : 's'}. Excluded from RTT statistics.${hint}`);
+        }
         if (data.packetLoss?.unavailable) {
             const reason = data.packetLoss.reason || 'Packet path unavailable';
             notes.push(`Packet delivery was not measured. ${reason.replace(/\.$/, '')}.`);
@@ -110,7 +119,7 @@
         });
         if (!labels.length) return '';
         const suffix = mixed ? fallback ? ' (fallback)' : ' (mixed RTT)' : fallback ? ' / fallback used' : '';
-        return labels.join(fallback && mixed ? ' → ' : ' + ') + suffix;
+        return labels.join(fallback && mixed ? arrow : ' + ') + suffix;
     }
 
     function measurementSignature(data) {
@@ -134,7 +143,7 @@
         const branches = [], server = data.meta?.serverName || data.server || 'Measurement node';
         if ((data.throughputSamples || []).length) branches.push({ from: 'Client', link: 'HTTP throughput', to: server });
         const transports = latencyTransportLabels(data, true);
-        if (transports) branches.push({ from: 'Client', link: transports, to: `${server}${Number.isFinite(data.summary?.latencyUnloadedMs) ? ` · ${data.summary.latencyUnloadedMs.toFixed(1)} ms` : ''}` });
+        if (transports) branches.push({ from: 'Client', link: transports, to: `${server}${Number.isFinite(data.summary?.latencyUnloadedMs) ? `${separator}${data.summary.latencyUnloadedMs.toFixed(1)} ms` : ''}` });
         const packet = data.packetLoss;
         if (packet?.unavailable) branches.push({ from: 'Packet delivery', link: 'Not measured', to: packet.reason || 'Path unavailable' });
         else if (packet) {
@@ -152,20 +161,20 @@
         if (Number.isFinite(sample.concurrency)) parts.push(`${sample.concurrency} flows`);
         if (Number.isFinite(sample.requestCount)) parts.push(`${sample.requestCount} req`);
         if (Number.isFinite(sample.durationMs)) parts.push(`${sample.durationMs.toFixed(0)} ms`);
-        return parts.join(' · ');
+        return parts.join(separator);
     }
 
     function eventDescription(event) {
         const labels = { meta: 'Handshake', latency: 'Idle latency', download: 'Download', upload: 'Upload', 'loaded-latency': 'Load response', 'packet-loss': 'Packet path', complete: 'Analysis' };
-        if (event.type === 'stage') return `${labels[event.stage] || event.stage} ${event.outcome}${event.reason ? ` · ${event.reason}` : ''}`;
-        if (event.type === 'window') return `${event.direction === 'download' ? 'DL' : 'UL'} window ${Number.isInteger(event.windowIndex) ? event.windowIndex + 1 : ''} complete · ${sampleStrip({ ...event, sampleKind: 'window' }, 0, 1).split(' · ').slice(1).join(' · ')}`;
+        if (event.type === 'stage') return `${labels[event.stage] || event.stage} ${event.outcome}${event.reason ? `${separator}${event.reason}` : ''}`;
+        if (event.type === 'window') return `${event.direction === 'download' ? 'DL' : 'UL'} window ${Number.isInteger(event.windowIndex) ? event.windowIndex + 1 : ''} complete${separator}${sampleStrip({ ...event, sampleKind: 'window' }, 0, 1).split(separator).slice(1).join(separator)}`;
         if (event.type !== 'latency') return `Recorded event: ${event.type || 'unclassified'}`;
         const parts = [`${event.transport === 'websocket' ? 'WS echo' : event.transport === 'http' ? 'HTTP probe' : 'Latency probe'} ${event.timingResolutionLimited ? 'below resolution' : 'observed'}`];
         if (event.condition) parts.push(event.condition);
         if (event.connectionReused === true) parts.push('reused connection');
         if (Number.isFinite(event.rttMs) && !event.timingResolutionLimited) parts.push(`RTT ${event.rttMs.toFixed(1)} ms`);
         if (event.loadOverlapped === true) parts.push('load overlap verified');
-        return parts.join(' · ');
+        return parts.join(separator);
     }
 
     const node = id => root.document.getElementById(id);
@@ -193,7 +202,12 @@
         const body = root.document.createElement('tbody');
         samples.forEach((sample, index) => {
             const row = root.document.createElement('tr');
-            for (const [, read] of columns) { const cell = root.document.createElement('td'); cell.textContent = printable(read(sample, index)); row.append(cell); }
+            for (const [title, read] of columns) {
+                const cell = root.document.createElement('td');
+                cell.dataset.label = title;
+                cell.textContent = printable(read(sample, index));
+                row.append(cell);
+            }
             body.append(row);
         });
         element.append(body); wrapper.append(element); target.append(wrapper);
@@ -250,7 +264,7 @@
 
     function renderConnection() {
         const signature = node('measurementSignature');
-        if (signature) { signature.textContent = measurementSignature(result).join(' · '); signature.hidden = !signature.textContent; }
+        if (signature) { signature.textContent = measurementSignature(result).join(separator); signature.hidden = !signature.textContent; }
         const ribbon = node('connectionRibbon');
         if (!ribbon) return;
         const branches = connectionBranches(result); ribbon.replaceChildren(); ribbon.hidden = !branches.length;
@@ -337,7 +351,7 @@
         for (const direction of ['download', 'upload']) {
             const samples = (data?.throughputSamples || []).filter(sample => sample.direction === direction);
             table(node(`${direction}WindowEvidence`), samples, [['#', (_, i) => i + 1], ['Kind', s => s.sampleKind || s.profile], ['Bytes', s => s.sizeBytes ?? s.bytes], ['Duration ms', s => number(s.durationMs)], ['Mbps', s => number(s.mbps)], ['Workers', s => s.concurrency], ['Requests', s => s.requestCount]]);
-            node(`${direction}EvidenceLine`).textContent = samples.length ? `${samples.filter(s => s.sampleKind === 'window').length} windows · ${samples.length} samples · View evidence` : 'View transfer evidence';
+            node(`${direction}EvidenceLine`).textContent = samples.length ? `${samples.filter(s => s.sampleKind === 'window').length} windows${separator}${samples.length} samples${separator}View evidence` : 'View transfer evidence';
         }
         for (const condition of ['unloaded', 'download', 'upload']) {
             const evidence = latencyEvidence(data, condition);
@@ -348,8 +362,8 @@
                 ['Distribution', 'All resolved, overlap-verified probes; no summary trimming']
             ].concat(fields(evidence), fields(data?.httpTransport?.latency ? { sessionWarmups: data.httpTransport.latency.warmupRequests, protocol: data.httpTransport.latency.webSocket?.protocol, fallback: data.httpTransport.latency.fallbackUsed ? data.httpTransport.latency.fallbackReason : 'Not used' } : null)));
             const samples = (data?.latencySamples || []).filter(s => s.condition === condition).concat((data?.discardedLatencySamples || []).filter(s => s.condition === condition));
-            table(node(`${condition}SampleEvidence`), samples, [['#', (_, i) => i + 1], ['RTT ms', s => s.timingResolutionLimited ? 'Below resolution' : number(s.rttMs)], ['Transport', s => s.probeTransport], ['Reuse', s => s.connectionReused], ['Overlap', s => s.loadOverlapped], ['Discard reason', s => s.discardReason || '—']]);
-            node(`${condition}LatencyEvidenceLine`).textContent = data ? `${evidence.accepted}/${evidence.observed} accepted · ${evidence.transport} · ${evidence.connectionReused} reused` : 'View sample evidence';
+            table(node(`${condition}SampleEvidence`), samples, [['#', (_, i) => i + 1], ['RTT ms', s => s.timingResolutionLimited ? 'Below resolution' : number(s.rttMs)], ['Transport', s => s.probeTransport], ['Reuse', s => s.connectionReused], ['Overlap', s => s.loadOverlapped], ['Discard reason', s => s.discardReason || dash]]);
+            node(`${condition}LatencyEvidenceLine`).textContent = data ? `${evidence.accepted}/${evidence.observed} accepted${separator}${evidence.transport}${separator}${evidence.connectionReused} reused` : 'View sample evidence';
             const displayedMedian = condition === 'unloaded' && Number.isFinite(data?.summary?.latencyUnloadedMs) ? data.summary.latencyUnloadedMs : evidence.median;
             if (displayedMedian !== null) node(`${condition}LatencySummary`).textContent = `${number(displayedMedian)} ms`;
             const idle = Number.isFinite(data?.summary?.latencyUnloadedMs) ? data.summary.latencyUnloadedMs : latencyEvidence(data, 'unloaded').median;

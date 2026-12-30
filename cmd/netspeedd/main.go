@@ -63,8 +63,8 @@ func main() {
 		turnServers        = flag.String("turn-servers", "", "External STUN/TURN URLs (comma-separated)")
 		turnRealm          = flag.String("turn-realm", "", "TURN realm")
 		embeddedTurn       = flag.Bool("embedded-turn", false, "Enable embedded TURN server (opt-in)")
-		embeddedTurnAddr   = flag.String("embedded-turn-addr", "", "Embedded TURN listen address (default 127.0.0.1:3478)")
-		embeddedTurnIP     = flag.String("embedded-turn-ip", "", "Public relay IP required for non-loopback TURN")
+		embeddedTurnAddr   = flag.String("embedded-turn-addr", "", "Embedded TURN UDP address (default explicit HTTP listen IP or 127.0.0.1, port 3478)")
+		embeddedTurnIP     = flag.String("embedded-turn-ip", "", "Advertised relay IP for a custom non-loopback TURN listener")
 		embeddedTurnMbps   = flag.Int64("embedded-turn-max-mbps", 0, "Embedded TURN combined UDP rate ceiling")
 		webDir             = flag.String("web-dir", "", "Override the embedded web UI with files from this directory")
 		consoleLog         = flag.Bool("log", false, "Log daemon activity and requests to stderr")
@@ -203,6 +203,12 @@ func main() {
 	}
 	setStringFlag(flagsSet, "web-dir", &cfg.WebDir, *webDir)
 
+	_, turnAddrEnv := os.LookupEnv("NETSPEEDD_EMBEDDED_TURN_ADDR")
+	_, turnIPEnv := os.LookupEnv("NETSPEEDD_EMBEDDED_TURN_PUBLIC_IP")
+	if !turnAddrEnv && !turnIPEnv && !flagsSet["embedded-turn-addr"] && !flagsSet["embedded-turn-ip"] {
+		useHTTPAddressForTURN(cfg)
+	}
+
 	if err := cfg.Validate(); err != nil {
 		diagnostics.Fatalf("Invalid configuration: %v", err)
 	}
@@ -312,4 +318,23 @@ func formatURIHost(host string) string {
 		return "[" + host + "]"
 	}
 	return host
+}
+
+// useHTTPAddressForTURN follows an explicit numeric HTTP bind only. A wildcard
+// or hostname does not identify an interface to publish to remote clients.
+// Never derive the UDP listener from a request Host or forwarding header.
+func useHTTPAddressForTURN(cfg *config.Config) {
+	if !cfg.EmbeddedTurn {
+		return
+	}
+	host, _, err := net.SplitHostPort(cfg.ListenAddr)
+	if err != nil {
+		return
+	}
+	ip := net.ParseIP(host)
+	if !ip.IsGlobalUnicast() && !ip.IsLoopback() {
+		return
+	}
+	cfg.EmbeddedTurnAddr = net.JoinHostPort(ip.String(), "3478")
+	cfg.EmbeddedTurnPublicIP = ip.String()
 }

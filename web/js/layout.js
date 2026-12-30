@@ -48,14 +48,20 @@
         </header>`;
     }
 
-    // A static backdrop, separate from the measured traces. The dial uses
+    // Decorative waves, separate from the measured traces. The dial uses
     // the same completed-stage percentage as the other two presentations.
     function dial() {
         const waves = Array.from({ length: 40 }, (_, n) => {
             const y = (n - 20) * 5;
             return `<path d="M0 ${170 + y} C180 ${370 - y} 255 ${-70 + y} 450 ${154 + y * .6} S660 180 720 180 S908 ${95 + y} 1040 ${180 - y * .6} S1280 ${400 + y} 1440 ${110 - y}"/>`;
-        }).join('');
-        return `<svg class="signal" preserveAspectRatio="none" viewBox="0 0 1440 360" aria-hidden="true">
+        });
+        // Separate the two ribbons so their crests can pass each other without
+        // recalculating the curves on the measurement thread.
+        const ribbon = paths => `<svg preserveAspectRatio="none" viewBox="0 0 1440 360">
+            <g fill="none" stroke="url(#spectrum)" stroke-width=".85">${paths.join('')}</g>
+        </svg>`;
+        return `<div class="signal" aria-hidden="true">
+            <svg width="0" height="0">
             <defs><linearGradient id="spectrum">
                 <stop stop-color="var(--down)" stop-opacity=".12"/>
                 <stop offset=".24" stop-color="var(--down)"/>
@@ -63,14 +69,18 @@
                 <stop offset=".76" stop-color="var(--up)"/>
                 <stop offset="1" stop-color="var(--up)" stop-opacity=".14"/>
             </linearGradient></defs>
-            <g fill="none" stroke="url(#spectrum)" stroke-width=".85">${waves}</g>
-        </svg>
+            </svg>
+            ${ribbon(waves.slice(0, 20))}${ribbon(waves.slice(20))}
+        </div>
         <div class="dial">
-            <svg class="scale" viewBox="0 0 300 300" aria-hidden="true">
+            <svg class="scale dial-ticks" viewBox="0 0 300 300" aria-hidden="true">
                 <circle cx="150" cy="150" r="144" pathLength="120" stroke-dasharray=".16 .84" stroke-width="9"/>
                 <circle cx="150" cy="150" r="146" pathLength="12" stroke-dasharray=".023 .977" stroke-width="14"/>
+            </svg>
+            <svg class="scale dial-sweep" viewBox="0 0 300 300" aria-hidden="true">
                 <circle class="dial-track" cx="150" cy="150" r="129"/>
                 <circle class="dial-progress" cx="150" cy="150" r="129" pathLength="100" transform="rotate(-90 150 150)"/>
+                <path class="dial-pointer" d="M150 16v10"/>
             </svg>
             <button class="btn btn-primary" id="startTestBtn">${icon('play')}${icon('again')}<span>Run test</span></button>
             <div class="dial-live">
@@ -191,8 +201,8 @@
         const expert = variant === 'alternate';
         const terminal = variant === 'phosphor';
         const panels = { overview: overview(), throughput: throughputDetails(), latency: latencyDetails(), packet: packetDetails(), transport: transportDetails(), raw: '<div class="raw-actions"><button class="btn" id="copyEvidenceBtn" disabled>Copy JSON</button><button class="btn" id="downloadEvidenceBtn" disabled>Download JSON</button></div><p class="evidence-note">Full result, including capabilities, samples, rejected probes, and verification receipts. Shared links contain a compact subset.</p><pre id="rawEvidence" tabindex="0">No measurement yet.</pre>' };
-        return `<div class="app-shell">
-            ${standard ? standardNav() : `<header class="app-nav"><a class="wordmark" href="index.html" data-interface-link="standard">${terminal ? 'NETSPEED / LINK ANALYZER' : 'NetSpeed <span>Observatory</span>'}</a><div class="nav-tools"><time data-live-clock aria-label="Local time"></time>${terminal ? '<label class="terminal-width">Columns <select id="terminalColumns" aria-label="Terminal columns"><option value="40">40</option><option value="80" selected>80</option><option value="132">132</option></select></label>' : ''}<button class="text-button" id="themeToggle" aria-label="Toggle dark/light mode"><span class="theme-icon">Light</span> mode</button></div></header>`}
+        const html = `<div class="app-shell">
+            ${standard ? standardNav() : `<header class="app-nav"><a class="wordmark" href="index.html" data-interface-link="standard">${terminal ? 'NETSPEED / LINK ANALYZER' : '<img src="img/logo.svg" alt="">NetSpeed <span>Observatory</span>'}</a><div class="nav-tools"><time data-live-clock aria-label="Local time"></time>${terminal ? '<label class="terminal-width">Columns <select id="terminalColumns" aria-label="Terminal columns"><option value="40">40</option><option value="80" selected>80</option><option value="132">132</option></select></label>' : ''}<button class="text-button" id="themeToggle" aria-label="Toggle dark/light mode"><span class="theme-icon">Light</span> mode</button></div></header>`}
             <main>
                 ${standard ? standardHeader() : `<section class="result-header" aria-labelledby="resultTitle">
                     <div class="result-heading"><div><p class="presentation-label">${expert ? 'Observatory · Evidence mode' : 'Phosphor · Instrument mode'}</p><h1 id="resultTitle">${expert ? 'Measurement console' : 'Network performance'}</h1></div><div class="result-state"><span data-stage-label>Ready</span><span data-progress-percent>0%</span></div></div>
@@ -210,7 +220,7 @@
                     </section>
                     <section class="measurement-section" aria-labelledby="latencyTitle"><div class="section-heading"><h2 id="latencyTitle">Latency under load</h2><span>Median and distribution · ms</span></div><div class="latency-grid">${latency('unloaded', 'Unloaded')}${latency('download', 'During download')}${latency('upload', 'During upload')}</div></section>
                     <section class="measurement-section measurement-ledger" aria-labelledby="deliveryTitle"><div class="section-heading"><h2 id="deliveryTitle"><button class="figure-selection" data-inspect="packet">Packet delivery</button></h2><span id="packetLossBadge">Not measured</span></div><p id="packetLossDetail">Directional delivery is measured separately from HTTP throughput.</p><dl class="delivery-summary">${row('Packets received', 'packetsReceived')}${row('Median RTT', 'rttMedian')}${row('p90 RTT', 'rttP90')}${row('Path', 'connectionPath')}</dl><button class="evidence-link text-button" data-open-evidence="packet">View packet and connection evidence</button></section>
-                </div><aside class="measurement-evidence evidence-inspector" aria-labelledby="inspectorTitle"><div class="section-heading">${expert ? '<p class="inspector-kicker">Measurement inspector</p>' : ''}<h2 id="inspectorTitle">${expert ? 'Download' : 'Overview'} / evidence</h2></div><div id="inspectorContent">Select a measurement or stage to inspect its evidence.</div><button class="text-button" id="inspectorDetailsBtn" data-open-evidence="${expert ? 'throughput' : 'overview'}">Open full details ↓</button></aside></div>
+                </div><aside class="measurement-evidence evidence-inspector" aria-labelledby="inspectorTitle"><div class="section-heading">${expert ? '<p class="inspector-kicker">Measurement inspector</p>' : ''}<h2 id="inspectorTitle">${expert ? 'Download' : 'Overview'} / evidence</h2></div><div id="inspectorContent">Select a measurement or stage to inspect its evidence.</div><button class="text-button" id="inspectorDetailsBtn" data-open-evidence="${expert ? 'throughput' : 'overview'}">Open full details${terminal ? '' : ' ↓'}</button></aside></div>
                 ${expert ? '<section class="evidence-stream" aria-labelledby="streamTitle"><div class="section-heading"><h2 id="streamTitle">Observation stream</h2><span>Client callback times · <button class="text-button" data-open-evidence="overview">Full history ↓</button></span></div><div id="recentEvents">Waiting for recorded observations.</div></section>' : ''}
                 <details class="details-workspace details-section" id="detailsWorkspace" ${expert ? 'open' : ''}><summary>Details &amp; evidence</summary>
                     ${terminal ? `<label class="inspection-command">SHOW <select id="consoleSection" aria-label="Inspection section">${sections.map(([id, label]) => `<option value="${id}">${label.toUpperCase()}</option>`).join('')}</select></label>` : ''}
@@ -225,6 +235,9 @@
         </div>
         <div class="modal" id="learnMoreModal" role="dialog" aria-modal="true" aria-labelledby="methodologyTitle" hidden><div class="modal-backdrop"></div><div class="modal-content"><button class="text-button" id="modalClose" aria-label="Close methodology">Close</button><h2 id="methodologyTitle">What this test measures</h2><p>Throughput is payload delivered over measured transfers. Latency is measured on a warmed connection; loaded latency accepts probes that overlap a transfer. Packet delivery uses a separate WebRTC path.</p><p>Transport, timing, sample counts, and verification evidence help explain each result. Missing or below-resolution samples are not invented measurements.</p><p>Results describe this path and this moment, not a guarantee of future performance.</p></div></div>
         <div class="toast" id="toast" role="status"><span class="toast-message"></span></div>`;
+        // Only static template text is converted. The raw result and server
+        // strings are never rewritten.
+        return terminal ? html.replace(/[—–]/g, '-').replaceAll('…', '...').replaceAll('·', '|') : html;
     }
 
     if (typeof module === 'object' && module.exports) module.exports = { render };

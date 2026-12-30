@@ -51,6 +51,7 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t condition;
     bool started;
+    int ready;
     int64_t stop_at;
     atomic_bool stop;
 } window_control_t;
@@ -904,13 +905,15 @@ static void aggregate_failure(window_aggregate_t *aggregate, const char *error)
 static void *window_worker_main(void *opaque)
 {
     window_worker_t *worker = opaque;
+    http_session_t *session = reuse_session(worker->test, &worker->test->transfers[worker->worker_index]);
     pthread_mutex_lock(&worker->control->mutex);
+    if (++worker->control->ready == worker->plan.concurrency)
+        pthread_cond_broadcast(&worker->control->condition);
     while (!worker->control->started) {
         pthread_cond_wait(&worker->control->condition, &worker->control->mutex);
     }
     pthread_mutex_unlock(&worker->control->mutex);
 
-    http_session_t *session = reuse_session(worker->test, &worker->test->transfers[worker->worker_index]);
     if (!session->easy) {
         aggregate_failure(worker->aggregate, "failed to initialize worker HTTP session");
         return NULL;
@@ -921,7 +924,7 @@ static void *window_worker_main(void *opaque)
     bool download = strcmp(worker->direction, "download") == 0;
     int request_index = 0;
     while (!atomic_load(&worker->control->stop) && !worker->test->aborted &&
-           timing_before_deadline(&worker->test->deadline)) {
+           timing_monotonic_ms() < worker->control->stop_at) {
         int run = worker->worker_index * 1000000 + request_index++;
         throughput_sample_t sample;
         int error = download
@@ -1065,10 +1068,10 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
     }
     if (worker_count != plan.concurrency) {
         pthread_mutex_lock(&control.mutex);
+        atomic_store(&control.stop, true);
         control.started = true;
         pthread_cond_broadcast(&control.condition);
         pthread_mutex_unlock(&control.mutex);
-        atomic_store(&control.stop, true);
         for (int index = 0; index < worker_count; index++) {
             pthread_join(workers[index], NULL);
         }
@@ -1080,6 +1083,11 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
         return ERR_NETWORK;
     }
 
+    /* All workers must own a session and reach the gate before starting
+     * the clock. No flow can submit a request before the broadcast. */
+    pthread_mutex_lock(&control.mutex);
+    while (control.ready < worker_count)
+        pthread_cond_wait(&control.condition, &control.mutex);
     struct timespec window_start;
     timing_now(&window_start);
     int64_t stop_at = (int64_t)window_start.tv_sec * 1000 +
@@ -1088,7 +1096,6 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
                        test->deadline.tv_nsec / 1000000;
     aggregate.started_ms = stop_at - plan.window_duration_ms;
     control.stop_at = stop_at < deadline ? stop_at : deadline;
-    pthread_mutex_lock(&control.mutex);
     control.started = true;
     pthread_cond_broadcast(&control.condition);
     pthread_mutex_unlock(&control.mutex);

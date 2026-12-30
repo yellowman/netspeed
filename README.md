@@ -97,7 +97,7 @@ capabilities
 - Forwarded client addresses are trusted only through configured proxy CIDRs.
   JSON control bodies are type-checked, size-bounded, and restricted to one
   value without trailing data.
-- Embedded TURN is opt-in, loopback-only by default, startup-validated, and
+- Embedded TURN is opt-in, follows a specific HTTP listen IP, and is
   bandwidth-limited. Prometheus metrics are opt-in and separately protectable.
 
 ### HTTP and deployment
@@ -136,12 +136,25 @@ bundled site. An older directory will serve an older page.
 The daemon runs quietly by default. Add `-log` for request and service
 logs on stderr. Startup and shutdown failures remain visible. TURN is a
 separate option. Use `netspeedd -embedded-turn` for a browser on the same
-machine. See the TURN section for remote browsers.
+machine or `netspeedd -listen 192.0.2.2:8080 -embedded-turn` for a remote
+browser. Substitute the actual IP of the server and allow UDP 3478.
+
+For ISP names, supply a local MaxMind ASN database with
+`-geoip-asn-db /path/to/GeoLite2-ASN.mmdb`. The server looks up the client
+IP after trusted proxy resolution. For private IPv4, IPv6 ULA and shared
+CGNAT addresses, it uses the public IP on the server side of that connection
+to estimate the network and location. This assumes both endpoints use the
+same ISP. The response keeps the original `clientIp` and records the estimate
+source in `geoIpLookupIp`. If neither side has a public IP, no public network
+is inferred. Without an ASN match the browser displays **Unknown**.
 
 Standard opens with a single **Run test** control. During a test the dial
-shows progress through the measurement stages. The results view puts download,
+shows progress through the measurement stages. Its ticks and progress arc
+rotate in opposite directions. At completion the dial stops, the center
+offers **Run again**, and the waves continue moving. The browser's reduced
+motion preference disables this motion. The results view puts download,
 upload, idle latency, jitter, and packet loss together above the detailed plots.
-The map library loads only when you open details on a server with location data.
+The overview map uses local assets when location data is available.
 
 All three presentations use the same measurement engine. The completed
 screenshots use the same sample result so you can compare them directly.
@@ -160,7 +173,7 @@ paint substitute charts into the DOM.
 
 ### observatory
 
-[![Netspeed Observatory workstation with measurement grid, recessed evidence inspector, window ledger, and recorded-event timeline](web/screenshots/observatory.png)](web/alternate.html)
+[![Netspeed Observatory with measurement readouts, a window table, an inspector and an event timeline](web/screenshots/observatory.png)](web/alternate.html)
 
 ### phosphor
 
@@ -393,14 +406,27 @@ returned STUN list. External TURN URLs require `NETSPEEDD_TURN_SECRET`.
 Credentials are random,
 short-lived, and capped at 600 seconds by default.
 
-Embedded TURN is opt-in and loopback-only by default:
+Embedded TURN is opt-in. With a specific IPv4 or IPv6 address in `-listen`
+or `NETSPEEDD_LISTEN_ADDR`, the daemon binds UDP 3478 on that address and
+advertises it to the browser. No separate TURN settings are needed when
+that address is directly reachable from the client.
+
+```bash
+./bin/netspeedd -listen 192.0.2.2:8080 -embedded-turn
+```
+
+**Upgrade note.** This opens UDP 3478 on the named interface for existing
+commands that pair a specific HTTP listen IP with `-embedded-turn`. To keep
+the relay local, explicitly bind it to loopback. With an HTTP wildcard
+(`:8080`, `0.0.0.0` or `::`) or a hostname, loopback remains the default.
 
 ```bash
 ./bin/netspeedd -embedded-turn -embedded-turn-addr 127.0.0.1:3478
 ```
 
-A non-loopback relay listener requires an explicit advertised IP and has a
-combined inbound/outbound UDP rate ceiling:
+Explicit TURN settings override automatic selection. For a custom
+non-loopback listener, specify both the bind address and the IP that
+clients can reach. There is a combined inbound/outbound UDP rate ceiling.
 
 ```bash
 NETSPEEDD_TURN_SECRET='replace-with-at-least-16-random-bytes' \
@@ -415,7 +441,20 @@ Embedded TURN and user-configured external ICE URLs cannot be enabled together.
 The loopback example works only when the browser and relay run on the same
 machine. For remote browsers, advertise an address they can reach and allow
 UDP to the configured TURN port. Serving the page through an HTTP reverse
-proxy alone does not carry TURN traffic.
+proxy alone does not carry TURN traffic. For ICE error 701, check both
+the advertised address and the path to the UDP port.
+
+### Very short browser round trips
+
+Serve the UI over HTTPS for the best available clock precision. The built-in
+pages request cross-origin isolation. Keep the `Cross-Origin-Opener-Policy:
+same-origin` and `Cross-Origin-Embedder-Policy: require-corp` response headers
+if a reverse proxy terminates TLS. A remote HTTP page can still have a coarse
+clock. An echo within a single tick remains in the evidence with a null RTT
+and is excluded from statistics. High sample confidence still needs 10
+resolved idle RTTs, three windows and three overlapping RTTs per direction.
+
+### Browser relay negotiation
 
 The browser sends one offer after ICE gathering completes or one second after
 a relay candidate appears, whichever comes first. It waits up to ten seconds
@@ -676,4 +715,4 @@ RTT, HTTP traces, transfer windows, and upload ingestion timing. Civil dates and
 timeouts remain ordinary Go timestamps; no fabricated minimum RTT is applied.
 See [Windows interval-timing guidance](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps).
 
-The Go and C clients report live work to standard error when run in a terminal or with `-v`. Progress includes provider discovery, idle-latency probes, calibration transfers, sustained download and upload windows, loaded-latency overlap, and packet-path setup. Machine-readable JSON and CSV remain clean on standard output. Set `NETSPEED_PROGRESS=0` to suppress progress or `NETSPEED_PROGRESS=1` to force it when stderr is redirected.
+The C client prints an aligned plain-text report with rates by size, individual windows, latency distributions, packet counts and confidence. The Go client shows progress on a terminal. Use `-v` for detailed progress on stderr in either client. Progress includes provider discovery, idle-latency probes, calibration transfers, sustained download and upload windows, loaded-latency overlap, and packet-path setup. Machine-readable JSON and CSV remain clean on standard output. Set `NETSPEED_PROGRESS=0` to suppress progress or `NETSPEED_PROGRESS=1` to force it when stderr is redirected.

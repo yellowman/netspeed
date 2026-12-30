@@ -11,6 +11,7 @@ import (
 type Meta struct {
 	Hostname                        string                        `json:"hostname"`
 	ClientIP                        string                        `json:"clientIp"`
+	GeoIPLookupIP                   string                        `json:"geoIpLookupIp,omitempty"`
 	HTTPProtocol                    string                        `json:"httpProtocol"`
 	ASN                             int                           `json:"asn"`
 	ASOrganization                  string                        `json:"asOrganization"`

@@ -28,7 +28,7 @@ is not configured:
 | packet-report JSON body | 16 KiB |
 | maximum TURN credential lifetime | 600 seconds |
 | embedded TURN | disabled |
-| embedded TURN listen address when enabled | `127.0.0.1:3478` |
+| embedded TURN listen address when enabled | specific HTTP listen IP or loopback, UDP 3478 |
 | embedded TURN combined UDP ceiling | 100 Mbps |
 | Prometheus metrics | disabled |
 
@@ -249,7 +249,14 @@ per-client token bucket. The endpoint supports two configurations:
   credential. Requested lifetime is clamped to 60 seconds through
   `NETSPEEDD_MAX_TURN_TTL`.
 
-Embedded TURN is opt-in. Its safe local default is:
+Embedded TURN is opt-in. If neither TURN address option is set, an explicit
+numeric unicast HTTP bind selects that same address for listening and
+advertising on UDP 3478. This includes private LAN addresses. Wildcards
+and hostnames keep the loopback default. Request headers never select the
+listener. When the advertised IP and concrete non-loopback bind IP match,
+the relay only accepts peer permissions for that IP.
+
+To keep TURN local even with a non-loopback HTTP bind, use this command.
 
 ```bash
 ./netspeedd \
@@ -257,7 +264,7 @@ Embedded TURN is opt-in. Its safe local default is:
   -embedded-turn-addr 127.0.0.1:3478
 ```
 
-A non-loopback embedded listener requires an explicit advertised relay IP:
+Custom non-loopback listeners require an explicit advertised relay IP.
 
 ```bash
 NETSPEEDD_TURN_SECRET='at-least-16-random-bytes' \
@@ -340,8 +347,8 @@ Metrics are process-local and reset on restart.
 | `-turn-realm` | `NETSPEEDD_TURN_REALM` | `netspeed` |
 | none | `NETSPEEDD_MAX_TURN_TTL` | 600 seconds |
 | `-embedded-turn` | `NETSPEEDD_EMBEDDED_TURN` | false |
-| `-embedded-turn-addr` | `NETSPEEDD_EMBEDDED_TURN_ADDR` | `127.0.0.1:3478` |
-| `-embedded-turn-ip` | `NETSPEEDD_EMBEDDED_TURN_PUBLIC_IP` | required for non-loopback listener |
+| `-embedded-turn-addr` | `NETSPEEDD_EMBEDDED_TURN_ADDR` | specific HTTP listen IP or loopback, UDP 3478 |
+| `-embedded-turn-ip` | `NETSPEEDD_EMBEDDED_TURN_PUBLIC_IP` | required for custom non-loopback listener |
 | `-embedded-turn-max-mbps` | `NETSPEEDD_EMBEDDED_TURN_MAX_MBPS` | 100 Mbps combined UDP |
 
 Existing daemon settings such as listen address, TLS paths, CORS origins, maximum

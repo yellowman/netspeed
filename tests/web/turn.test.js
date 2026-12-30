@@ -28,12 +28,19 @@ async function test() {
         await assert.rejects(gatherRelayOffer(peer('complete', type)), /No TURN relay/);
     }
     const empty = peer('gathering', 'host');
-    const failed = gatherRelayOffer(empty);
+    const failed = gatherRelayOffer(empty, undefined, ['turn:127.0.0.1:3478?transport=udp']);
     await new Promise(resolve => setImmediate(resolve));
     empty.onicecandidateerror({ errorCode: 701 });
     empty.iceGatheringState = 'complete';
     empty.onicegatheringstatechange();
-    await assert.rejects(failed, /ICE error 701/);
+    await assert.rejects(failed, /ICE error 701.*loopback address/);
+    const remote = peer('gathering', 'host');
+    const unavailable = gatherRelayOffer(remote, undefined, ['turn:192.0.2.2:3478?transport=udp']);
+    await new Promise(resolve => setImmediate(resolve));
+    remote.onicecandidateerror({ errorCode: 701 });
+    remote.iceGatheringState = 'complete';
+    remote.onicegatheringstatechange();
+    await assert.rejects(unavailable, /ICE error 701.*TURN port/);
 
     const controller = new AbortController();
     const gathering = gatherRelayOffer(stuck, controller.signal);

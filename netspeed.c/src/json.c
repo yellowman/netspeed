@@ -735,6 +735,7 @@ static void write_meta(json_writer_t *w, const meta_t *meta)
     json_start_object(w);
     json_kv_string(w, "hostname", meta->hostname);
     json_kv_string(w, "clientIp", meta->client_ip);
+    if (*meta->geoip_lookup_ip) json_kv_string(w, "geoIpLookupIp", meta->geoip_lookup_ip);
     json_kv_string(w, "httpProtocol", meta->http_protocol);
     json_kv_int(w, "asn", meta->asn);
     json_kv_string(w, "asOrganization", meta->as_organization);
@@ -1070,6 +1071,7 @@ int meta_from_json(const char *json_string, meta_t *meta)
 } while (0)
     COPY_STRING(hostname, "hostname");
     COPY_STRING(client_ip, "clientIp");
+    COPY_STRING(geoip_lookup_ip, "geoIpLookupIp");
     COPY_STRING(http_protocol, "httpProtocol");
     meta->asn = json_get_int(root, "asn", 0);
     COPY_STRING(as_organization, "asOrganization");

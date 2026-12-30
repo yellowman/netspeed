@@ -2241,7 +2241,7 @@ const SpeedTest = (function() {
     // can keep gathering open long after another has allocated a usable relay.
     // Allow other routes a short window to join the offer. Only send the SDP
     // that actually contains the relay, even when gathering finishes early.
-    async function gatherRelayOffer(pc, signal) {
+    async function gatherRelayOffer(pc, signal, turnUrls = []) {
         let timer, settle;
         let abort;
         let errorCode;
@@ -2257,6 +2257,14 @@ const SpeedTest = (function() {
                     const relay = /^a=candidate:.*\btyp relay\b/im.test(offer?.sdp || '');
                     if (deadline || pc.iceGatheringState === 'complete') {
                         if (relay) return resolve(offer);
+                        if (errorCode === 701) {
+                            const loopback = turnUrls.length && turnUrls.every(url =>
+                                /^turns?:(?:127(?:\.\d+){3}|localhost|\[::1\])(?:[:?]|$)/i.test(url));
+                            const hint = loopback
+                                ? 'The server advertises a loopback address. Remote browsers need a reachable TURN IP.'
+                                : 'Check the advertised relay address and whether the TURN port is reachable.';
+                            return reject(new Error(`TURN relay unreachable (ICE error 701). ${hint}`));
+                        }
                         const reason = errorCode ? ` (ICE error ${errorCode})` : deadline ? ' before timeout' : '';
                         reject(new Error(`No TURN relay candidate gathered${reason}`));
                     } else if (relay && !settle) {
@@ -2370,7 +2378,7 @@ const SpeedTest = (function() {
                 }
             };
 
-            const offer = await gatherRelayOffer(pc, abortController?.signal);
+            const offer = await gatherRelayOffer(pc, abortController?.signal, turnUrls);
             const offerResponse = await fetch(apiURL('/api/packet-test/offer'), requestOptions({
                 method: 'POST',
                 headers: authenticatedHeaders({ 'Content-Type': 'application/json' }),
@@ -2955,9 +2963,20 @@ const SpeedTest = (function() {
         const downloadLoaded = countLatency(latency, 'download', true);
         const uploadLoaded = countLatency(latency, 'upload', true);
 
-        let sampleAdequate = unloadedCount >= 10;
-        if (downloadExpected) sampleAdequate = sampleAdequate && downloadWindows >= 3 && downloadLoaded >= 3;
-        if (uploadExpected) sampleAdequate = sampleAdequate && uploadWindows >= 3 && uploadLoaded >= 3;
+        const shortfalls = [];
+        function requireCount(label, count, minimum) {
+            if (count < minimum) shortfalls.push(`${count} of ${minimum} ${label}`);
+        }
+        requireCount('measurable idle RTTs', unloadedCount, 10);
+        if (downloadExpected) {
+            requireCount('download windows', downloadWindows, 3);
+            requireCount('RTTs under download load', downloadLoaded, 3);
+        }
+        if (uploadExpected) {
+            requireCount('upload windows', uploadWindows, 3);
+            requireCount('RTTs under upload load', uploadLoaded, 3);
+        }
+        const sampleAdequate = shortfalls.length === 0;
 
         const downloadCV = coefficientOfVariation(downloadValues);
         const uploadCV = coefficientOfVariation(uploadValues);
@@ -2980,7 +2999,7 @@ const SpeedTest = (function() {
         let score = 100;
         if (!sampleAdequate) {
             score -= 20;
-            warnings.push('Insufficient fixed-window or latency samples for high confidence');
+            warnings.push(`Below the high-confidence minimum with ${shortfalls.join(', ')}.`);
         }
         if (!variabilityAcceptable) {
             score -= 25;

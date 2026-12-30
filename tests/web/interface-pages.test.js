@@ -21,6 +21,10 @@ for (const [pageName, variant] of [['index.html', 'standard'], ['alternate.html'
         previous = index;
     }
     const html = render(variant);
+    if (variant === 'phosphor') {
+        assert.doesNotMatch(html, /[^\x00-\x7F]/, 'Phosphor UI fits the ASCII character set');
+        assert.match(html, /aria-label="Not measured">-<\/span>/);
+    }
     const counts = new Map();
     for (const match of html.matchAll(/\bid="([^"]+)"/g)) counts.set(match[1], (counts.get(match[1]) || 0) + 1);
     assert.deepEqual([...counts].filter(([, count]) => count > 1), [], `${variant}: unique DOM bindings`);

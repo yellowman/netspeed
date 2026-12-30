@@ -44,8 +44,9 @@ not queued.
 surface with `Authorization: Bearer`. `/health` stays public. `/metrics` is
 opt-in and requires its own token or the access token. Forwarded client
 addresses are accepted only from `NETSPEEDD_TRUSTED_PROXY_CIDRS` and malformed
-chains are ignored. Embedded TURN is disabled and loopback-only by default; a
-non-loopback listener requires an explicit advertised IP and a positive UDP rate
+chains are ignored. Embedded TURN is disabled by default. When enabled it
+uses a specific numeric HTTP bind IP or falls back to loopback. A custom
+non-loopback listener requires an advertised IP and a positive UDP rate
 ceiling. See `SERVICE_HARDENING.md` for the complete status and configuration
 contract.
 
@@ -388,6 +389,7 @@ strictly parsed `NETSPEEDD_*` environment values.
 type ClientMeta struct {
     Hostname      string  `json:"hostname"`
     ClientIP      string  `json:"clientIp"`
+    GeoIPLookupIP string  `json:"geoIpLookupIp,omitempty"`
     HTTPProtocol  string  `json:"httpProtocol"`
     ASN           int     `json:"asn"`
     ASOrg         string  `json:"asOrganization"`
@@ -418,6 +420,10 @@ type MetaProvider interface {
 
 2. `CityGeoIPProvider`
    - opens `GeoIPASNDatabasePath` and `GeoIPCityDatabasePath` independently;
+   - public clients use their resolved IP. For private IPv4, IPv6 ULA and
+     shared CGNAT clients, use the public local TCP endpoint for both database
+     lookups when available. Only this substitution sets `geoIpLookupIp`.
+     Client identity and `cf-meta-ip` remain unchanged.
    - the ASN database supplies ASN and organization;
    - the City database supplies country, subdivision, city, postal code,
      coordinates, and timezone;
@@ -803,8 +809,10 @@ and adds:
      - one or more `stun:`/`stuns:` URLs;
      - no shared secret or username/credential is required.
   2. **embedded TURN server** (opt-in)
-     - disabled by default and listens on `127.0.0.1:3478` when enabled;
-     - a non-loopback listener requires an explicit advertised relay IP;
+     - disabled by default. Without TURN address options, bind and advertise
+       the numeric unicast HTTP listen IP on UDP 3478 or use `127.0.0.1:3478`
+       for wildcard and hostname HTTP binds.
+     - a custom non-loopback listener requires an explicit advertised relay IP;
      - credentials are short-lived and the UDP socket has a combined byte-rate ceiling;
      - a random process-lifetime secret is generated when none is supplied.
   3. **external TURN server** (e.g. coturn)

@@ -74,6 +74,17 @@ func ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if name == "/index.html" {
+		// Match http.FileServer's canonical URL, including shared results
+		// and deployments behind a proxy path prefix.
+		location := "./"
+		if r.URL.RawQuery != "" {
+			location += "?" + r.URL.RawQuery
+		}
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusMovedPermanently)
+		return
+	}
 	if name == "/" {
 		name = "/index.html"
 	}

@@ -41,9 +41,15 @@ func TestStandaloneSite(t *testing.T) {
 				t.Fatalf("unexpected %s status %d", path, r.Code)
 			}
 		}
+		if redirect := get("/index.html?r=abc%2Fdef"); redirect.Code != 301 || redirect.Header().Get("Location") != "./?r=abc%2Fdef" {
+			t.Fatal("canonical URL lost the shared result", redirect.Code, redirect.Header())
+		}
 		r := get("/")
 		if r.Code != 200 {
 			t.Fatal(r.Code)
+		}
+		if r.Header().Get("Cross-Origin-Opener-Policy") != "same-origin" || r.Header().Get("Cross-Origin-Embedder-Policy") != "require-corp" {
+			t.Fatal("missing clock isolation headers", r.Header())
 		}
 		if override {
 			if r.Body.String() != "custom" || get("/phosphor.html").Code != 404 {
@@ -58,6 +64,9 @@ func TestStandaloneSite(t *testing.T) {
 			r := get(path)
 			if r.Code != 200 || !strings.HasPrefix(r.Header().Get("Content-Type"), kind) || r.Body.Len() == 0 {
 				t.Fatal(path, r.Code, r.Header())
+			}
+			if html := kind == "text/html"; (r.Header().Get("Cross-Origin-Opener-Policy") == "same-origin") != html || (r.Header().Get("Cross-Origin-Embedder-Policy") == "require-corp") != html {
+				t.Fatal("isolation must apply only to UI documents", path)
 			}
 		}
 		check := func(encoding, tag string) *httptest.ResponseRecorder {

@@ -9,6 +9,26 @@ The canonical feature and qualification matrix is
 [`../C_CLIENT_PARITY.md`](../C_CLIENT_PARITY.md). The wire and statistical
 contract is [`../MEASUREMENT_PROTOCOL_V2.md`](../MEASUREMENT_PROTOCOL_V2.md).
 
+## Text output
+
+The default is a plain, aligned report. On nonempty lines, the field name
+occupies the first 18 columns. The value starts at column 21. Download and
+upload show the p90 of verified windows. Idle RTT is the median, and loaded
+RTT is p90. The min, average, maximum and count use the corresponding
+samples after latency preprocessing. The 100 kB and 1 MB lines show mean
+calibration speeds. Each window lists its actual elapsed time, flows,
+request count and verified bytes. Missing results use `N/A`.
+
+```sh
+./netspeed --server http://localhost:8080 | awk '$1 == "Download" && $3 == "Mbps" {print $2}'
+```
+
+Use `-v` for individual probes, calibration transfers and live progress on
+stderr. `NETSPEED_PROGRESS=1` enables progress separately, and
+`NETSPEED_PROGRESS=0` suppresses it. The text report has no colors or
+terminal controls. `--no-color` remains accepted. For structured output use
+`--json`, `--csv` or `--quiet`.
+
 ## Dependencies
 
 Required for throughput and latency:

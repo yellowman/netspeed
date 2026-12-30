@@ -663,6 +663,19 @@ def main() -> int:
         validate(run_client(binary, url, "download", provider="netspeed"), "download")
         validate(run_client(binary, url, "upload", provider="auto"), "upload")
 
+        command = command_for(binary, url, "download", "netspeed")
+        command.remove("--json")
+        plain = subprocess.run(command, capture_output=True, timeout=45, check=True)
+        assert b"\x1b" not in plain.stdout and b"\r" not in plain.stdout
+        lines = plain.stdout.decode("ascii").splitlines()
+        assert all(line[18:20] == "  " for line in lines if line), lines
+        fields = {line[:18].strip(): line[20:] for line in lines if line}
+        assert float(fields["Download"].split()[0]) > 0
+        assert fields["Upload"] == fields["Packet loss"] == "N/A"
+        assert "requests=" in fields["Download window 1"]
+        assert "min=" in fields["Download 1MB"] and "max=" in fields["Idle RTT"]
+        assert "Download RTT" in fields and "Confidence" in fields
+
         explicit = run_client(
             binary,
             url,
