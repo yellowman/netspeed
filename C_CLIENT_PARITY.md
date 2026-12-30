@@ -48,8 +48,10 @@ The C client implements the following v2 invariants:
   count and a positive server body-read duration;
 - performs three verified 100 KB and three verified 1 MB baseline requests per
   tested direction;
-- selects bounded chunks and concurrent flows from the same baseline-rate
-  thresholds as the Go client;
+- selects the same flow count as Go from the baseline rate, reserves a
+  latency slot and sizes each bounded request using the filtered unloaded
+  p90 RTT in both directions as described in the
+  [window plan](MEASUREMENT_PROTOCOL_V2.md#32-bounded-request-plan);
 - measures one 1-second fixed window in quick mode or three 1.5-second windows
   in normal mode;
 - admits only fully completed, byte-verified requests into a throughput window;

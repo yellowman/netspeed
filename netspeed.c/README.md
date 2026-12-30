@@ -9,6 +9,18 @@ The canonical feature and qualification matrix is
 [`../C_CLIENT_PARITY.md`](../C_CLIENT_PARITY.md). The wire and statistical
 contract is [`../MEASUREMENT_PROTOCOL_V2.md`](../MEASUREMENT_PROTOCOL_V2.md).
 
+## Request sizing
+
+The native client uses the unloaded p90 RTT to size downloads and uploads
+once per direction. Fast links keep the 250 ms target. On longer paths the
+target can grow to 750 ms in full mode and 500 ms in quick mode. Larger
+requests spend less of the test waiting for the next response or receipt.
+The server's byte limit still applies. The client counts only verified
+bytes and includes the time to finish outstanding requests in each window.
+The `chunkBytes` field in a JSON window gives the request size per flow.
+The separate `--download-chunk-bytes` option controls server writes within
+each response.
+
 ## Text output
 
 The default is a plain, aligned report. On nonempty lines, the field name

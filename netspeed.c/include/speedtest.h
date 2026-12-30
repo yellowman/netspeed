@@ -14,6 +14,18 @@ typedef void (*progress_fn)(const char *stage, int current, int total, double va
 
 #define MAX_WINDOW_WORKERS 16
 
+typedef struct {
+    int64_t chunk_bytes;
+    int concurrency;
+    int window_duration_ms;
+    int windows;
+    int loaded_window;
+    int loaded_probe_count;
+} window_plan_t;
+
+window_plan_t speedtest_window_plan(double estimated_mbps, double idle_p90_ms,
+                                   int64_t max_bytes, int max_concurrency, bool quick);
+
 typedef struct speedtest {
     config_t *config;
     http_client_t http;

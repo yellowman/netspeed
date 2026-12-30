@@ -22,18 +22,10 @@
 #define META_BODY_LIMIT (1024U * 1024U)
 #define RECEIPT_BODY_LIMIT (64U * 1024U)
 #define MEASUREMENT_ERROR_LIMIT 4096U
+#define LOADED_PROBE_SPACING_MS 25
 #define LOW_LATENCY_THRESHOLD_MS 50.0
 #define HIGH_LATENCY_THRESHOLD_MS 100.0
 #define MIN_BANDWIDTH_FOR_PARALLEL 2.0
-
-typedef struct {
-    int64_t chunk_bytes;
-    int concurrency;
-    int window_duration_ms;
-    int windows;
-    int loaded_window;
-    int loaded_probe_count;
-} window_plan_t;
 
 typedef struct {
     pthread_mutex_t mutex;
@@ -765,50 +757,58 @@ static double median_baseline_speed(const speedtest_t *test, const char *directi
     return count ? stats_percentile(values, count, 50) : 10;
 }
 
-static window_plan_t select_window_plan(double estimated_mbps, int64_t max_bytes,
-                                        int max_concurrency, bool quick)
+static int window_workers(double mbps, int max_concurrency)
 {
-    if (estimated_mbps <= 0 || !isfinite(estimated_mbps)) {
+    int workers = 1;
+    if (mbps >= 10000)
+        workers = MAX_WINDOW_WORKERS;
+    else if (mbps >= 2000)
+        workers = 8;
+    else if (mbps >= 500)
+        workers = 4;
+    else if (mbps >= 100)
+        workers = 2;
+
+    /* Reserve a slot for loaded latency before dividing the byte budget. */
+    int ceiling = max_concurrency > 1 ? max_concurrency - 1 : 1;
+    return workers < ceiling ? workers : ceiling;
+}
+
+static double request_target_ms(const window_plan_t *plan, double idle_p90_ms)
+{
+    if (!isfinite(idle_p90_ms) || idle_p90_ms <= 0)
+        return WINDOW_TARGET_MS;
+
+    /* Each GET waits for a response and each POST waits for a receipt.
+     * Budget one set of echoes between request boundaries on slow paths.
+     * Keep at least two nominal requests per window before byte rounding. */
+    int probes = plan->loaded_probe_count;
+    double train = probes * idle_p90_ms + (probes - 1) * LOADED_PROBE_SPACING_MS;
+    return fmax(WINDOW_TARGET_MS, fmin(train, plan->window_duration_ms / 2.0));
+}
+
+window_plan_t speedtest_window_plan(double estimated_mbps, double idle_p90_ms,
+                                   int64_t max_bytes, int max_concurrency, bool quick)
+{
+    if (!isfinite(estimated_mbps) || estimated_mbps <= 0)
         estimated_mbps = 10;
-    }
-    int concurrency = 1;
-    if (estimated_mbps >= 10000) {
-        concurrency = MAX_WINDOW_WORKERS;
-    } else if (estimated_mbps >= 2000) {
-        concurrency = 8;
-    } else if (estimated_mbps >= 500) {
-        concurrency = 4;
-    } else if (estimated_mbps >= 100) {
-        concurrency = 2;
-    }
-    /* Size the requests for the workers that will actually run. */
-    int ceiling = max_concurrency - 1;
-    if (ceiling < 1) {
-        ceiling = 1;
-    }
-    if (concurrency > ceiling) {
-        concurrency = ceiling;
-    }
-    double target = estimated_mbps * 1000000.0 / 8.0 *
-                    ((double)WINDOW_TARGET_MS / 1000.0) / (double)concurrency;
-    int64_t chunk = (int64_t)ceil(target / 65536.0) * 65536LL;
-    if (chunk < MIN_WINDOW_CHUNK_BYTES) {
-        chunk = MIN_WINDOW_CHUNK_BYTES;
-    }
-    if (chunk > MAX_WINDOW_CHUNK_BYTES) {
-        chunk = MAX_WINDOW_CHUNK_BYTES;
-    }
-    if (max_bytes > 0 && chunk > max_bytes) {
-        chunk = max_bytes;
-    }
     window_plan_t plan = {
-        .chunk_bytes = chunk,
-        .concurrency = concurrency,
+        .concurrency = window_workers(estimated_mbps, max_concurrency),
         .window_duration_ms = quick ? WINDOW_DURATION_QUICK_MS : WINDOW_DURATION_FULL_MS,
         .windows = quick ? WINDOW_COUNT_QUICK : WINDOW_COUNT_FULL,
         .loaded_window = quick ? 0 : 1,
         .loaded_probe_count = quick ? LOADED_PROBES_QUICK : LOADED_PROBES_FULL,
     };
+    double ms = request_target_ms(&plan, idle_p90_ms);
+    double bytes = estimated_mbps * 125.0 * ms / plan.concurrency;
+    /* Bound fast or invalid estimates before the floating-point cast. */
+    bytes = fmin(bytes, MAX_WINDOW_CHUNK_BYTES);
+    int64_t chunk = (int64_t)ceil(bytes / 65536.0) * 65536LL;
+    if (chunk < MIN_WINDOW_CHUNK_BYTES)
+        chunk = MIN_WINDOW_CHUNK_BYTES;
+    if (max_bytes > 0 && chunk > max_bytes)
+        chunk = max_bytes;
+    plan.chunk_bytes = chunk;
     return plan;
 }
 
@@ -1017,7 +1017,7 @@ static void *loaded_probe_main(void *opaque)
             task->test->on_progress("loaded-latency", task->sample_count, task->count, sample.rtt_ms);
         }
         if (task->sample_count < task->count && attempt + 1 < max_attempts) {
-            probe_delay(task, 25, false);
+            probe_delay(task, LOADED_PROBE_SPACING_MS, false);
         }
     }
     http_session_set_cancel(session, NULL);
@@ -1188,10 +1188,10 @@ static int run_direction(speedtest_t *test, const char *direction)
     if (error != ERR_OK) {
         return error;
     }
-    window_plan_t plan = select_window_plan(median_baseline_speed(test, direction),
-                                            test->results.meta.max_transfer_bytes,
-                                            test->results.meta.max_concurrent_transfers_per_client,
-                                            test->config->quick);
+    const meta_t *meta = &test->results.meta;
+    window_plan_t plan = speedtest_window_plan(median_baseline_speed(test, direction),
+        stats_unloaded_p90(&test->results), meta->max_transfer_bytes,
+        meta->max_concurrent_transfers_per_client, test->config->quick);
     for (int window = 0; window < plan.windows; window++) {
         throughput_sample_t sample;
         latency_sample_t loaded[LOADED_PROBES_FULL];

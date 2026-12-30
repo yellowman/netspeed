@@ -168,9 +168,11 @@ target of 250 ms per flow.
 target bytes = estimated bits/s / 8 × target seconds / concurrency
 ```
 
-For single-flow browser downloads, the gap between one response body and
-the next interrupts load. To give the browser time to observe the echoes
-within a body, the target in milliseconds is the larger of 250 and
+Each download waits for the next response and each upload waits for a
+verified receipt. To reduce the impact of these gaps on high-latency links,
+the native C client sizes both directions for the measured unloaded delay.
+The browser uses the same rule for single-flow downloads. For these cases
+the target in milliseconds is the larger of 250 and
 `N × unloaded p90 RTT + (N − 1) × 25`, capped at half the nominal window
 before byte rounding. N is the requested loaded probe count. The unloaded
 RTT uses the same warmup removal and filtering as the summary. With no
@@ -194,7 +196,7 @@ Concurrency increases instead of allowing unbounded requests. Each nominal
 flow count is additionally capped at `maxConcurrentTransfersPerClient - 1` so a
 loaded-latency probe always has an admission slot:
 
-| estimated rate | Go flow count | browser flow count |
+| estimated rate | Go and C flow count | browser flow count |
 |---:|---:|---:|
 | below 100 Mbps | 1 | 1 |
 | 100–499 Mbps | 2 | 2 |

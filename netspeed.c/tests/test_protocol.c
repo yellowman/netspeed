@@ -1,9 +1,11 @@
 #include "json.h"
 #include "measurement_transport.h"
 #include "packet_loss.h"
+#include "speedtest.h"
 #include "stats.h"
 #include "types.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,6 +107,55 @@ static void add_latency(results_t *results, const char *condition, double rtt,
     snprintf(sample->probe_path, sizeof(sample->probe_path), "%s", "/measure/ping");
     sample->load_overlapped = loaded;
     sample->load_tracking_accurate = loaded;
+}
+
+static void test_window_planning(void)
+{
+    static results_t results;
+    add_latency(&results, "unloaded", 980, 0, false);
+    add_latency(&results, "unloaded", 780, 1, false);
+    CHECK(stats_unloaded_p90(&results) == 0, "no idle estimate from warmup alone");
+    add_latency(&results, "download", 500, 0, true);
+    add_latency(&results, "unloaded", NAN, 2, false);
+    for (int i = 0; i < 6; i++)
+        add_latency(&results, "unloaded", 91 + 2 * i, i + 3, false);
+    add_latency(&results, "unloaded", 900, 9, false);
+    double idle = stats_unloaded_p90(&results);
+    CHECK(idle == 100, "interpolate p90 after excluding warmup, invalid, loaded and outlier RTTs");
+
+    const int64_t max = MAX_WINDOW_CHUNK_BYTES;
+    const int64_t block = 65536;
+    window_plan_t plan = speedtest_window_plan(8, idle, max, 16, false);
+    CHECK(plan.concurrency == 1 && plan.chunk_bytes == 10 * block,
+          "100 ms idle p90 budgets 600 ms of data rounded up at 8 Mbps");
+    CHECK(plan.windows == 3 && plan.loaded_window == 1 &&
+          plan.window_duration_ms == 1500 && plan.loaded_probe_count == 5,
+          "full window and probe requirements stay fixed");
+    CHECK(speedtest_window_plan(8, idle, max, 16, true).chunk_bytes == 6 * block,
+          "quick mode budgets three 100 ms probes and two 25 ms gaps");
+    plan = speedtest_window_plan(8, 900, max, 16, true);
+    CHECK(plan.chunk_bytes == 8 * block && plan.windows == 1 &&
+          plan.loaded_window == 0 && plan.window_duration_ms == 1000 &&
+          plan.loaded_probe_count == 3, "quick target caps at half the window");
+    CHECK(speedtest_window_plan(8, 900, max, 16, false).chunk_bytes == 12 * block,
+          "full target caps at 750 ms before rounding");
+    CHECK(speedtest_window_plan(8, NAN, max, 16, false).chunk_bytes == 4 * block,
+          "missing latency retains the 250 ms target");
+    CHECK(speedtest_window_plan(8, 30, max, 16, false).chunk_bytes == 4 * block,
+          "low latency retains the 250 ms target");
+    plan = speedtest_window_plan(1000, 2, max, 16, false);
+    CHECK(plan.concurrency == 4 && plan.chunk_bytes == 120 * block,
+          "gigabit plan keeps four flows and the original per-flow size");
+    plan = speedtest_window_plan(10000, 1, max, 24, false);
+    CHECK(plan.concurrency == 16 && plan.chunk_bytes == 299 * block,
+          "10 Gbps plan keeps the full worker budget");
+    plan = speedtest_window_plan(1000, idle, max, 2, false);
+    CHECK(plan.concurrency == 1 && plan.chunk_bytes == 1145 * block,
+          "actual flow count after reserving probe slot determines chunk");
+    CHECK(speedtest_window_plan(1000, idle, 1000000, 2, false).chunk_bytes == 1000000,
+          "server byte limit still wins");
+    CHECK(speedtest_window_plan(DBL_MAX, 1, max, 16, false).chunk_bytes == max,
+          "bound the estimate before casting to integer");
 }
 
 static void test_summary_and_json(void)
@@ -435,6 +486,7 @@ int main(void)
     test_event_wakeup();
     test_packet_frame();
     test_statistics();
+    test_window_planning();
     test_summary_and_json();
     test_meta_parser();
     test_transport_negotiation();

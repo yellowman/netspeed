@@ -12,6 +12,7 @@ double stats_percentile(const double *values, size_t count, double percentile);
 size_t stats_filter_iqr(const double *values, size_t count, double *out, size_t out_capacity);
 size_t stats_prepare_latency(const double *values, size_t count, size_t warmup,
                              double *out, size_t out_capacity);
+double stats_unloaded_p90(const results_t *results);
 double stats_jitter(const double *values, size_t count);
 double stats_coefficient_of_variation(const double *values, size_t count);
 double bytes_to_mbps(int64_t bytes, double duration_ms);

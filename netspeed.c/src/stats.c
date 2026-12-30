@@ -214,20 +214,33 @@ static size_t collect_latency(const results_t *results, const char *condition,
     return count;
 }
 
+static size_t unloaded_latency(const results_t *results, double *out, size_t capacity)
+{
+    double raw[MAX_SAMPLES];
+    size_t count = collect_latency(results, "unloaded", false, raw, MAX_SAMPLES);
+    return stats_prepare_latency(raw, count, 2, out, capacity);
+}
+
+double stats_unloaded_p90(const results_t *results)
+{
+    double values[MAX_SAMPLES];
+    size_t count = unloaded_latency(results, values, MAX_SAMPLES);
+    return stats_percentile(values, count, 90);
+}
+
 void calculate_summary(results_t *results)
 {
     memset(&results->summary, 0, sizeof(results->summary));
     double download[MAX_SAMPLES], upload[MAX_SAMPLES];
-    double unloaded_raw[MAX_SAMPLES], unloaded[MAX_SAMPLES];
+    double unloaded[MAX_SAMPLES];
     double download_loaded_raw[MAX_SAMPLES], download_loaded[MAX_SAMPLES];
     double upload_loaded_raw[MAX_SAMPLES], upload_loaded[MAX_SAMPLES];
 
     size_t download_count = collect_throughput(results, "download", download, MAX_SAMPLES);
     size_t upload_count = collect_throughput(results, "upload", upload, MAX_SAMPLES);
-    size_t unloaded_raw_count = collect_latency(results, "unloaded", false, unloaded_raw, MAX_SAMPLES);
     size_t download_loaded_raw_count = collect_latency(results, "download", true, download_loaded_raw, MAX_SAMPLES);
     size_t upload_loaded_raw_count = collect_latency(results, "upload", true, upload_loaded_raw, MAX_SAMPLES);
-    size_t unloaded_count = stats_prepare_latency(unloaded_raw, unloaded_raw_count, 2, unloaded, MAX_SAMPLES);
+    size_t unloaded_count = unloaded_latency(results, unloaded, MAX_SAMPLES);
     size_t download_loaded_count = stats_filter_iqr(download_loaded_raw, download_loaded_raw_count,
                                                     download_loaded, MAX_SAMPLES);
     size_t upload_loaded_count = stats_filter_iqr(upload_loaded_raw, upload_loaded_raw_count,
@@ -340,11 +353,10 @@ void assess_test_confidence(results_t *results, const config_t *config)
     bool upload_expected = !config->download_only;
 
     double download[MAX_SAMPLES], upload[MAX_SAMPLES];
-    double unloaded_raw[MAX_SAMPLES], unloaded[MAX_SAMPLES];
+    double unloaded[MAX_SAMPLES];
     size_t download_count = collect_throughput(results, "download", download, MAX_SAMPLES);
     size_t upload_count = collect_throughput(results, "upload", upload, MAX_SAMPLES);
-    size_t unloaded_raw_count = collect_latency(results, "unloaded", false, unloaded_raw, MAX_SAMPLES);
-    size_t unloaded_count = stats_prepare_latency(unloaded_raw, unloaded_raw_count, 2, unloaded, MAX_SAMPLES);
+    size_t unloaded_count = unloaded_latency(results, unloaded, MAX_SAMPLES);
 
     confidence->sample_count.download_windows = count_windows(results, "download");
     confidence->sample_count.upload_windows = count_windows(results, "upload");
