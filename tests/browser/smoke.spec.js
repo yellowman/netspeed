@@ -175,10 +175,9 @@ test('Observatory inspects actual chart samples with keyboard and pointer input'
 
 test('failed WebSocket upgrade keeps both loaded directions on warm HTTP', async ({ page }) => {
     test.setTimeout(90_000);
-    const session = await boundedMeasurement(page, { rejectUpgrade: true });
+    const session = await boundedMeasurement(page, '/phosphor.html', { rejectUpgrade: true });
     const upgrades = [];
     session.on('Network.webSocketCreated', ({ url }) => upgrades.push(new URL(url).pathname));
-    await page.goto('/phosphor.html');
     const result = await page.evaluate(async () => {
         await window.NetspeedApp.startTest();
         return window.NetspeedApp.state.evidence;
@@ -205,8 +204,7 @@ test('failed WebSocket upgrade keeps both loaded directions on warm HTTP', async
 
 test('progress rail preserves unavailable packet-path outcome after completion', async ({ page }) => {
     test.setTimeout(90_000);
-    await boundedMeasurement(page);
-    await page.goto('/alternate.html');
+    await boundedMeasurement(page, '/alternate.html');
     await page.evaluate(() => {
         window.NetspeedApp.SpeedTest.CONFIG.latencyProbes = 3;
         window.NetspeedApp.SpeedTest.CONFIG.packetLossPackets = 3;
@@ -395,8 +393,7 @@ test('Standard measures packet delivery through an actual TURN allocation', asyn
     test.setTimeout(90000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await boundedMeasurement(page, { packets: true });
-    await page.goto('/');
+    await boundedMeasurement(page, '/', { packets: true });
     await page.evaluate(() => {
         Object.assign(window.NetspeedApp.SpeedTest.CONFIG, {
             latencyProbes: 5,
