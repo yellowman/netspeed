@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -80,7 +81,8 @@ func (s *Server) handleDown(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	options, err := measurementhttp.ParseDownload(r, s.cfg.MaxBytes)
+	query := r.URL.Query()
+	options, err := measurementhttp.ParseDownloadQuery(query, s.cfg.MaxBytes)
 	if err != nil {
 		http.Error(w, err.Error(), measurementhttp.StatusCode(err, http.StatusBadRequest))
 		return
@@ -89,7 +91,7 @@ func (s *Server) handleDown(w http.ResponseWriter, r *http.Request) {
 	if options.Bytes == 0 {
 		measurement = "latency"
 	}
-	s.serveDownload(w, r, options, measurement)
+	s.serveDownload(w, r, query, options, measurement)
 }
 
 // handlePing handles GET or HEAD /__ping. It is a dedicated zero-payload
@@ -102,7 +104,7 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.serveDownload(w, r, measurementhttp.DownloadOptions{
+	s.serveDownload(w, r, r.URL.Query(), measurementhttp.DownloadOptions{
 		Payload:    measurementhttp.PayloadRandom,
 		Framing:    measurementhttp.FramingFixed,
 		ChunkBytes: measurementhttp.DefaultChunkBytes,
@@ -158,9 +160,8 @@ func (s *Server) handleWebSocketPing(w http.ResponseWriter, r *http.Request) {
 	websocketping.LogServeError(s.clientIP(r), err)
 }
 
-func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, options measurementhttp.DownloadOptions, measurement string) {
+func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, query url.Values, options measurementhttp.DownloadOptions, measurement string) {
 	start := time.Now()
-	query := r.URL.Query()
 	measID := query.Get("measId")
 	condition := query.Get("during")
 
@@ -202,10 +203,10 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, options m
 		release()
 		latencyMS := float64(time.Since(start).Microseconds()) / 1000.0
 		if condition != "" {
-			log.Printf("Latency probe: client=%s measId=%s condition=%s latency=%.3fms",
+			logMeasurement(w, "Latency probe: client=%s measId=%s condition=%s latency=%.3fms",
 				clientIP, measID, condition, latencyMS)
 		} else {
-			log.Printf("Latency probe: client=%s measId=%s latency=%.3fms",
+			logMeasurement(w, "Latency probe: client=%s measId=%s latency=%.3fms",
 				clientIP, measID, latencyMS)
 		}
 		return
@@ -225,7 +226,7 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, options m
 
 	duration := time.Since(start)
 	speedMbps := calculateSpeedMbps(written, duration)
-	log.Printf("Download: client=%s measId=%s bytes=%d payload=%s framing=%s chunkBytes=%d flush=%v duration=%s speed=%s",
+	logMeasurement(w, "Download: client=%s measId=%s bytes=%d payload=%s framing=%s chunkBytes=%d flush=%v duration=%s speed=%s",
 		clientIP, measID, written, options.Payload, options.Framing, options.ChunkBytes, options.Flush, duration, formatSpeed(speedMbps))
 }
 
@@ -246,7 +247,8 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	expectedBytes, expectedPresent, err := measurementhttp.ParseUploadExpectedBytes(r, s.cfg.MaxBytes)
+	query := r.URL.Query()
+	expectedBytes, expectedPresent, err := measurementhttp.ParseUploadQuery(query, s.cfg.MaxBytes)
 	if err != nil {
 		http.Error(w, err.Error(), measurementhttp.StatusCode(err, http.StatusBadRequest))
 		return
@@ -267,7 +269,7 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	measID := r.URL.Query().Get("measId")
+	measID := query.Get("measId")
 	clientIP := s.clientIP(r)
 	release, admitted := s.beginTransfer(w, r)
 	if !admitted {
@@ -355,7 +357,7 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	speedMbps := calculateSpeedMbps(n, readDuration)
-	log.Printf("Upload: client=%s measId=%s bytes=%d readDuration=%s speed=%s",
+	logMeasurement(w, "Upload: client=%s measId=%s bytes=%d readDuration=%s speed=%s",
 		clientIP, measID, n, readDuration, formatSpeed(speedMbps))
 }
 

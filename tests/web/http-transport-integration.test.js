@@ -650,8 +650,10 @@ async function testWebSocketLatencyPreferredAndPersistent() {
 
     hooks.setServerCapabilities(1_000_000, 1, 2, 1, 2);
     const requests = [];
-    global.fetch = async (_url, options) => {
+    const warmupBytes = [];
+    global.fetch = async (url, options) => {
         requests.push(options.method || 'GET');
+        warmupBytes.push(Number(new URL(url, "http://localhost").searchParams.get("n")));
         throw new Error('warmup request counted');
     };
     await hooks.runWarmup();
@@ -660,6 +662,13 @@ async function testWebSocketLatencyPreferredAndPersistent() {
     requests.length = 0;
     await hooks.runWarmup();
     assert.deepEqual(requests, ['GET', 'GET', 'POST', 'POST'], 'HTTP has both slots available');
+    assert(warmupBytes.every(bytes => bytes > 0 && bytes <= 32768));
+    hooks.setServerCapabilities(1_000_000, 1, 2, 1, 16);
+    warmupBytes.length = 0;
+    await hooks.runWarmup();
+    assert.equal(warmupBytes.length, 12);
+    assert(warmupBytes.every(bytes => bytes > 0));
+    assert(warmupBytes.reduce((a, b) => a + b, 0) <= 200000, 'budget must be shared by all connections');
 }
 
 async function testWebSocketCoarseTimerDoesNotDeadlock() {

@@ -4,6 +4,7 @@
     const names = { overview: 'Overview', throughput: 'Throughput', latency: 'Latency', packet: 'Packet delivery', transport: 'Transport & verification', raw: 'Raw evidence' };
     let result = null;
     let liveEvents = [];
+    let eventFrame = null;
     let inspection = root.document?.body?.dataset.interface === 'alternate'
         ? { section: 'throughput', direction: 'download' } : { section: 'overview' };
     const number = value => Number.isFinite(value) ? value.toFixed(1) : 'Not measured';
@@ -279,15 +280,25 @@
     function appendEvent(event) {
         const value = snapshot(event); liveEvents.push(value);
         if (result && !result.sharedResult) {
-            result.measurementEvents = snapshot(liveEvents);
+            result.measurementEvents = liveEvents;
             if (event.type === 'stage' && result.stageOutcomes) result.stageOutcomes[event.stage] = { ...result.stageOutcomes[event.stage], stage: event.stage, outcome: event.outcome, observedAt: event.observedAt };
         }
-        renderEvents();
-        if (result?.endTime != null) node('rawEvidence').textContent = JSON.stringify(result, null, 2);
+        if (result?.endTime != null) {
+            renderEvents();
+            node('rawEvidence').textContent = JSON.stringify(result, null, 2);
+        } else if (eventFrame === null) {
+            eventFrame = root.requestAnimationFrame(() => {
+                eventFrame = null;
+                renderEvents();
+            });
+        }
     }
 
-    function updateLive(value) {
-        result = { ...result, ...snapshot(value), measurementEvents: snapshot(liveEvents) };
+    function updateLive({ transfer, ...value }) {
+        // Completed windows can contain thousands of component requests.
+        // Copy each one on arrival, never recopy it on subsequent callbacks.
+        result = { ...result, ...snapshot(value), measurementEvents: liveEvents };
+        if (transfer) (result.throughputSamples ??= []).push(snapshot(transfer));
         inspect(inspection.section, inspection);
     }
 
@@ -344,7 +355,13 @@
         inspect(inspection.section, inspection);
     }
 
-    function setResults(value) { result = snapshot(value); liveEvents = snapshot(value?.measurementEvents) || []; render(); }
+    function setResults(value) {
+        if (eventFrame !== null) root.cancelAnimationFrame(eventFrame);
+        eventFrame = null;
+        result = snapshot(value);
+        liveEvents = result?.measurementEvents || [];
+        render();
+    }
     function boot() {
         const tabs = [...root.document.querySelectorAll('[data-evidence-tab]')];
         tabs.forEach((tab, index) => {

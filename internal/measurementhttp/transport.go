@@ -82,12 +82,16 @@ func StatusCode(err error, fallback int) int {
 // ParseDownload normalizes /__down query discriminators. Unknown query
 // parameters remain accepted for Cloudflare-style correlation labels.
 func ParseDownload(request *http.Request, maxBytes int64) (DownloadOptions, error) {
+	return ParseDownloadQuery(request.URL.Query(), maxBytes)
+}
+
+// ParseDownloadQuery accepts the handler's already decoded query.
+func ParseDownloadQuery(query url.Values, maxBytes int64) (DownloadOptions, error) {
 	options := DownloadOptions{
 		Payload:    PayloadRandom,
 		Framing:    FramingFixed,
 		ChunkBytes: DefaultChunkBytes,
 	}
-	query := request.URL.Query()
 
 	if raw := strings.TrimSpace(query.Get("bytes")); raw != "" {
 		value, err := strconv.ParseInt(raw, 10, 64)
@@ -107,7 +111,7 @@ func ParseDownload(request *http.Request, maxBytes int64) (DownloadOptions, erro
 	if err != nil {
 		return options, err
 	}
-	switch normalizeToken(rawPayload) {
+	switch rawPayload {
 	case "", "random", "prng", "pseudorandom":
 		options.Payload = PayloadRandom
 	case "zero", "zeros", "zerofill":
@@ -120,7 +124,7 @@ func ParseDownload(request *http.Request, maxBytes int64) (DownloadOptions, erro
 	if err != nil {
 		return options, err
 	}
-	switch normalizeToken(rawFraming) {
+	switch rawFraming {
 	case "", "fixed", "length", "contentlength":
 		options.Framing = FramingFixed
 	case "chunked", "streamed":
@@ -156,7 +160,12 @@ func ParseDownload(request *http.Request, maxBytes int64) (DownloadOptions, erro
 // The query is optional; when supplied, the daemon verifies it against both a
 // known Content-Length and the actual number of bytes consumed.
 func ParseUploadExpectedBytes(request *http.Request, maxBytes int64) (int64, bool, error) {
-	raw := strings.TrimSpace(request.URL.Query().Get("bytes"))
+	return ParseUploadQuery(request.URL.Query(), maxBytes)
+}
+
+// ParseUploadQuery accepts the handler's already decoded query.
+func ParseUploadQuery(query url.Values, maxBytes int64) (int64, bool, error) {
+	raw := strings.TrimSpace(query.Get("bytes"))
 	if raw == "" {
 		return 0, false, nil
 	}
@@ -223,9 +232,14 @@ func SetDownloadHeaders(header http.Header, options DownloadOptions) {
 }
 
 var (
+	// A writer must not modify its input. Zero-fill streams can share
+	// these read-only bytes and never borrow random payload storage.
+	zeroBlock        [MaxChunkBytes]byte
 	streamBufferPool = sync.Pool{New: func() any {
-		buffer := make([]byte, MaxChunkBytes)
-		return &buffer
+		return new([DefaultChunkBytes]byte)
+	}}
+	largeBufferPool = sync.Pool{New: func() any {
+		return new([MaxChunkBytes]byte)
 	}}
 	payloadSeedCounter atomic.Uint64
 )
@@ -276,14 +290,19 @@ func Stream(writer http.ResponseWriter, options DownloadOptions) (int64, error) 
 		return 0, nil
 	}
 
-	pooled := streamBufferPool.Get().(*[]byte)
-	defer streamBufferPool.Put(pooled)
-	buffer := (*pooled)[:options.ChunkBytes]
-
+	size := int(min(options.Bytes, int64(options.ChunkBytes)))
+	buffer := zeroBlock[:size:size]
 	var generator splitMix64
-	if options.Payload == PayloadZero {
-		clear(buffer)
-	} else {
+	if options.Payload == PayloadRandom {
+		if size <= DefaultChunkBytes {
+			block := streamBufferPool.Get().(*[DefaultChunkBytes]byte)
+			defer streamBufferPool.Put(block)
+			buffer = block[:size]
+		} else {
+			block := largeBufferPool.Get().(*[MaxChunkBytes]byte)
+			defer largeBufferPool.Put(block)
+			buffer = block[:size]
+		}
 		seed := payloadSeedCounter.Add(0x9e3779b97f4a7c15) ^ uint64(time.Now().UnixNano())
 		if seed == 0 {
 			seed = 0x6a09e667f3bcc909
@@ -320,15 +339,19 @@ func badRequest(message string) error {
 	return &ParameterError{StatusCode: http.StatusBadRequest, Message: message}
 }
 
+var tokenSeparators = strings.NewReplacer("-", "", "_", "", " ", "")
+
 func normalizeToken(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
-	value = strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
-	return value
+	if !strings.ContainsAny(value, "-_ ") {
+		return value
+	}
+	return tokenSeparators.Replace(value)
 }
 
 func aliasedDiscriminator(query url.Values, names ...string) (string, error) {
 	var selected string
-	var selectedNormalized string
+	seen := false
 	for _, name := range names {
 		for _, raw := range query[name] {
 			trimmed := strings.TrimSpace(raw)
@@ -336,11 +359,11 @@ func aliasedDiscriminator(query url.Values, names ...string) (string, error) {
 				continue
 			}
 			normalized := normalizeToken(trimmed)
-			if selected != "" && normalized != selectedNormalized {
+			if seen && normalized != selected {
 				return "", badRequest(fmt.Sprintf("conflicting %s discriminator values", names[0]))
 			}
-			selected = trimmed
-			selectedNormalized = normalized
+			selected = normalized
+			seen = true
 		}
 	}
 	return selected, nil
@@ -374,6 +397,17 @@ func (generator *splitMix64) next() uint64 {
 }
 
 func (generator *splitMix64) fill(buffer []byte) {
+	// Generate independent words together and keep the state in registers.
+	g := *generator
+	for len(buffer) >= 32 {
+		a, b, c, d := g.next(), g.next(), g.next(), g.next()
+		binary.LittleEndian.PutUint64(buffer[0:8], a)
+		binary.LittleEndian.PutUint64(buffer[8:16], b)
+		binary.LittleEndian.PutUint64(buffer[16:24], c)
+		binary.LittleEndian.PutUint64(buffer[24:32], d)
+		buffer = buffer[32:]
+	}
+	*generator = g
 	for len(buffer) >= 8 {
 		binary.LittleEndian.PutUint64(buffer[:8], generator.next())
 		buffer = buffer[8:]

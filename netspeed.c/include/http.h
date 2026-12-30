@@ -24,6 +24,8 @@ typedef struct {
 typedef struct {
     const http_client_t *client;
     CURL *easy;
+    struct curl_slist *get_headers;
+    struct curl_slist *upload_headers;
     char error[CURL_ERROR_SIZE];
     atomic_bool *request_cancel;
 } http_session_t;

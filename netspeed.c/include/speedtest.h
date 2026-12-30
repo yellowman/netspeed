@@ -22,6 +22,7 @@ typedef struct speedtest {
     http_session_t transfers[MAX_WINDOW_WORKERS];
     results_t results;
     progress_fn on_progress;
+    bool live_windows;
     volatile sig_atomic_t aborted;
     timing_event_t wake;
     struct timespec deadline;

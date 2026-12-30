@@ -18,7 +18,6 @@
 #include "progress.h"
 
 static speedtest_t *global_test;
-static output_t *global_output;
 
 static void signal_handler(int signal_number)
 {
@@ -139,7 +138,7 @@ static int parse_args(int argc, char **argv, config_t *config)
         } else if (strcmp(argument, "--quiet") == 0) {
             config->quiet = true;
         } else if (strcmp(argument, "-v") == 0 || strcmp(argument, "--verbose") == 0) {
-            config->verbose = true; ns_progress_force(1);
+            config->verbose = true;
         } else if (strcmp(argument, "-q") == 0 || strcmp(argument, "--quick") == 0) {
             config->quick = true;
         } else if (strcmp(argument, "-d") == 0 || strcmp(argument, "--download-only") == 0) {
@@ -256,11 +255,6 @@ static int parse_args(int argc, char **argv, config_t *config)
     return 0;
 }
 
-static void progress_callback(const char *stage, int current, int total, double value)
-{
-    if (global_output) output_progress(global_output, stage, current, total, value);
-}
-
 static int netspeed_strict_main(int argc, char **argv)
 {
     config_t config;
@@ -275,10 +269,8 @@ static int netspeed_strict_main(int argc, char **argv)
 
     output_t output;
     output_init(&output, &config);
-    global_output = &output;
     speedtest_t test;
     speedtest_init(&test, &config);
-    speedtest_set_progress(&test, progress_callback);
     global_test = &test;
 
     signal(SIGINT, signal_handler);
@@ -288,7 +280,16 @@ static int netspeed_strict_main(int argc, char **argv)
 #endif
 
     output_header(&output, config.server_url);
+    bool progress = ns_progress_start(&output);
+    if (progress) {
+        speedtest_set_progress(&test, ns_progress_update);
+        test.live_windows = true;
+    }
     int status = speedtest_run(&test);
+    if (progress) {
+        ns_progress_stop();
+        output_clear_progress(&output);
+    }
     global_test = NULL;
     if (status != ERR_OK) {
         output_error(&output, speedtest_error(&test));

@@ -49,6 +49,7 @@ func createTrace(t *timingInfo) *httptrace.ClientTrace {
 
 // Config holds client configuration.
 type Config struct {
+	liveWindows        bool
 	ServerURL          string
 	Timeout            time.Duration
 	Quick              bool
@@ -146,8 +147,6 @@ func New(cfg Config) *Client {
 
 // Run executes the full speed test suite.
 func (c *Client) Run(ctx context.Context) (*Results, error) {
-	_netspeedProgress := nsBeginProgress("speed test")
-	defer _netspeedProgress.Done("complete")
 	if c.cfg.DownloadOnly && c.cfg.UploadOnly {
 		return nil, fmt.Errorf("download-only and upload-only modes are mutually exclusive")
 	}
@@ -161,6 +160,9 @@ func (c *Client) Run(ctx context.Context) (*Results, error) {
 	defer c.httpClient.CloseIdleConnections()
 	defer c.transferClient.CloseIdleConnections()
 
+	if c.cfg.liveWindows {
+		c.cfg.OnProgress("metadata", 0, 1, 0)
+	}
 	// Fetch metadata
 	meta, err := c.fetchMeta(ctx)
 	if err != nil {
@@ -229,6 +231,9 @@ func (c *Client) Run(ctx context.Context) (*Results, error) {
 
 	// Run packet loss test
 	if !c.cfg.SkipPacketLoss {
+		if c.cfg.liveWindows {
+			c.cfg.OnProgress("packet path", 0, 1, 0)
+		}
 		packetLoss, err := c.runPacketLossTest(ctx)
 		if err != nil {
 			// Packet loss test failure is not fatal
@@ -281,8 +286,6 @@ func (c *Client) fetchMeta(ctx context.Context) (*Meta, error) {
 
 // runAdaptiveLatencyTest runs latency probes with adaptive batching (matching web client).
 func (c *Client) runAdaptiveLatencyTest(ctx context.Context, condition string, count int) ([]LatencySample, error) {
-	_netspeedProgress := nsBeginProgress("latency probes")
-	defer _netspeedProgress.Done("complete")
 	if c.cfg.Quick {
 		count = 5
 	}
@@ -349,7 +352,7 @@ func (c *Client) runAdaptiveLatencyTest(ctx context.Context, condition string, c
 			samples = append(samples, batchSamples...)
 
 			if c.cfg.OnProgress != nil {
-				c.cfg.OnProgress("latency", len(samples), count, float64(medianRTT.Milliseconds()))
+				c.cfg.OnProgress("latency", len(samples), count, float64(medianRTT.Microseconds())/1000)
 			}
 		}
 	} else {
@@ -381,8 +384,6 @@ func (c *Client) runAdaptiveLatencyTest(ctx context.Context, condition string, c
 
 // runParallelLatencyProbes runs multiple latency probes in parallel.
 func (c *Client) runParallelLatencyProbes(ctx context.Context, condition string, startSeq, count int) []LatencySample {
-	_netspeedProgress := nsBeginProgress("latency probes")
-	defer _netspeedProgress.Done("complete")
 	var wg sync.WaitGroup
 	results := make(chan LatencySample, count)
 
@@ -448,8 +449,6 @@ type latencyProbeMeasurement struct {
 }
 
 func (c *Client) measureLatencySample(ctx context.Context, condition string, seq int) (LatencySample, error) {
-	_netspeedProgress := nsBeginProgress("latency probes")
-	defer _netspeedProgress.Done("complete")
 	startedAt := measurementclock.Now()
 	probe, err := c.measureLatency(ctx, condition, seq)
 	endedAt := measurementclock.Now()
@@ -494,8 +493,6 @@ func (c *Client) measureLatency(ctx context.Context, condition string, seq int) 
 }
 
 func (c *Client) measureHTTPLatency(ctx context.Context, condition string, seq int) (latencyProbeMeasurement, error) {
-	_netspeedProgress := nsBeginProgress("latency probes")
-	defer _netspeedProgress.Done("complete")
 	attempts := 1
 	if c.measurementTransport.WarmConnectionPing {
 		attempts = 3
@@ -606,8 +603,6 @@ type windowPlan struct {
 }
 
 func requiredSuccessfulRuns(total int) int {
-	_netspeedProgress := nsBeginProgress("speed test")
-	defer _netspeedProgress.Done("complete")
 	if total <= 1 {
 		return total
 	}
@@ -628,8 +623,6 @@ func profilesWithinLimit(profiles []profile, maxBytes int64) []profile {
 // parallel flows. Increasing link rates increase concurrency, never a single
 // allocation or request beyond maxWindowChunkBytes.
 func (c *Client) selectWindowPlan(estimatedMbps float64) windowPlan {
-	_netspeedProgress := nsBeginProgress("sustained measurement window")
-	defer _netspeedProgress.Done("complete")
 	if estimatedMbps <= 0 || math.IsNaN(estimatedMbps) || math.IsInf(estimatedMbps, 0) {
 		estimatedMbps = 10
 	}
@@ -809,8 +802,6 @@ func (c *Client) clampLoadConcurrency(requested int) int {
 // runDownloadTests runs small verified baselines, then bounded fixed-duration
 // windows. The selected window owns the loaded-latency probes.
 func (c *Client) runDownloadTests(ctx context.Context) ([]ThroughputSample, []LatencySample, error) {
-	_netspeedProgress := nsBeginProgress("download measurement")
-	defer _netspeedProgress.Done("complete")
 	profiles := profilesWithinLimit(baselineDownloadProfiles, c.maxTransferBytes)
 	if len(profiles) != len(baselineDownloadProfiles) {
 		return nil, nil, fmt.Errorf("server transfer limit %d is below the 1MB download baseline", c.maxTransferBytes)
@@ -829,8 +820,6 @@ func (c *Client) runDownloadTests(ctx context.Context) ([]ThroughputSample, []La
 
 // runUploadTests is the upload counterpart to runDownloadTests.
 func (c *Client) runUploadTests(ctx context.Context) ([]ThroughputSample, []LatencySample, error) {
-	_netspeedProgress := nsBeginProgress("upload measurement")
-	defer _netspeedProgress.Done("complete")
 	profiles := profilesWithinLimit(baselineUploadProfiles, c.maxTransferBytes)
 	if len(profiles) != len(baselineUploadProfiles) {
 		return nil, nil, fmt.Errorf("server transfer limit %d is below the 1MB upload baseline", c.maxTransferBytes)
@@ -848,12 +837,14 @@ func (c *Client) runUploadTests(ctx context.Context) ([]ThroughputSample, []Late
 }
 
 func (c *Client) runBaselineProfiles(ctx context.Context, profiles []profile, direction string) ([]ThroughputSample, error) {
-	_netspeedProgress := nsBeginProgress("calibration transfer")
-	defer _netspeedProgress.Done("complete")
 	var samples []ThroughputSample
 	totalRuns := 0
 	for _, candidate := range profiles {
 		totalRuns += candidate.Runs
+	}
+	stage := direction
+	if c.cfg.liveWindows {
+		stage += " baseline"
 	}
 	completed := 0
 
@@ -876,7 +867,7 @@ func (c *Client) runBaselineProfiles(ctx context.Context, profiles []profile, di
 			valid = append(valid, sample)
 			completed++
 			if c.cfg.OnProgress != nil {
-				c.cfg.OnProgress(direction, completed, totalRuns, sample.Mbps)
+				c.cfg.OnProgress(stage, completed, totalRuns, sample.Mbps)
 			}
 		}
 		if len(valid) < requiredSuccessfulRuns(candidate.Runs) {
@@ -892,8 +883,6 @@ func (c *Client) runBaselineProfiles(ctx context.Context, profiles []profile, di
 }
 
 func (c *Client) runSustainedWindows(ctx context.Context, direction string, plan windowPlan) ([]ThroughputSample, []LatencySample, error) {
-	_netspeedProgress := nsBeginProgress("sustained measurement window")
-	defer _netspeedProgress.Done("complete")
 	if plan.ChunkBytes <= 0 || plan.Concurrency <= 0 || plan.Windows <= 0 {
 		return nil, nil, fmt.Errorf("invalid %s sustained-window plan: %#v", direction, plan)
 	}
@@ -908,23 +897,37 @@ func (c *Client) runSustainedWindows(ctx context.Context, direction string, plan
 		windows = append(windows, sample)
 		loaded = append(loaded, probes...)
 		if c.cfg.OnProgress != nil {
-			c.cfg.OnProgress(direction, windowIndex+1, plan.Windows, sample.Mbps)
+			unit := 1
+			if c.cfg.liveWindows {
+				unit = max(1, int(plan.WindowDuration.Milliseconds()))
+			}
+			c.cfg.OnProgress(direction, (windowIndex+1)*unit, plan.Windows*unit, sample.Mbps)
 		}
 	}
 	return windows, loaded, nil
 }
 
 type windowAggregate struct {
-	mu       sync.Mutex
-	bytes    int64
-	requests int
-	lastErr  error
+	started    time.Time
+	lastUpdate time.Duration
+	preview    func(time.Duration, int64)
+	mu         sync.Mutex
+	bytes      int64
+	requests   int
+	lastErr    error
 }
 
 func (aggregate *windowAggregate) success(sample ThroughputSample) {
 	aggregate.mu.Lock()
 	aggregate.bytes += sample.SizeBytes
 	aggregate.requests++
+	if aggregate.preview != nil {
+		elapsed := measurementclock.Now().Sub(aggregate.started)
+		if elapsed-aggregate.lastUpdate >= 100*time.Millisecond {
+			aggregate.lastUpdate = elapsed
+			aggregate.preview(elapsed, aggregate.bytes)
+		}
+	}
 	aggregate.mu.Unlock()
 }
 
@@ -947,10 +950,18 @@ func (c *Client) runThroughputWindow(
 	windowIndex int,
 	withLoadedLatency bool,
 ) (ThroughputSample, []LatencySample, error) {
-	_netspeedProgress := nsBeginProgress("sustained measurement window")
-	defer _netspeedProgress.Done("complete")
 	activity := &loadActivity{}
 	aggregate := &windowAggregate{}
+	profileName := fmt.Sprintf("window-%d", windowIndex+1)
+	if c.cfg.liveWindows {
+		// Count only complete, verified bodies. Reserve the end of the
+		// window for the actual sample, including drain time.
+		width := max(1, int(plan.WindowDuration.Milliseconds()))
+		aggregate.preview = func(elapsed time.Duration, n int64) {
+			current := windowIndex*width + min(int(elapsed.Milliseconds()), width-1)
+			c.cfg.OnProgress(direction, current, plan.Windows*width, float64(n)*8/elapsed.Seconds()/1e6)
+		}
+	}
 	startGate := make(chan struct{})
 	var stop <-chan struct{} // published to workers by closing startGate
 	var workers sync.WaitGroup
@@ -968,7 +979,6 @@ func (c *Client) runThroughputWindow(
 				default:
 				}
 
-				profileName := fmt.Sprintf("window-%d", windowIndex+1)
 				runIndex := worker*1_000_000 + requestIndex
 				requestIndex++
 				var sample ThroughputSample
@@ -995,6 +1005,7 @@ func (c *Client) runThroughputWindow(
 	// Share one deadline between the probe scheduler and the workers.
 	// In-flight transfers use the parent context so they can still drain.
 	windowStart := measurementclock.Now()
+	aggregate.started = windowStart
 	windowCtx, cancel := context.WithTimeout(ctx, plan.WindowDuration)
 	defer cancel()
 	stop = windowCtx.Done()
@@ -1043,8 +1054,6 @@ func (c *Client) runThroughputWindow(
 }
 
 func (c *Client) runLoadedLatencyProbes(ctx context.Context, condition string, count int, activity *loadActivity) ([]LatencySample, error) {
-	_netspeedProgress := nsBeginProgress("latency probes")
-	defer _netspeedProgress.Done("complete")
 	if count <= 0 {
 		return nil, nil
 	}
@@ -1136,8 +1145,6 @@ func (c *Client) runLoadedLatencyProbes(ctx context.Context, condition string, c
 
 // measureDownload measures one verified bounded request.
 func (c *Client) measureDownload(ctx context.Context, profileName string, numBytes int64, run int) (ThroughputSample, error) {
-	_netspeedProgress := nsBeginProgress("download measurement")
-	defer _netspeedProgress.Done("complete")
 	return c.measureDownloadTracked(ctx, profileName, numBytes, run, nil)
 }
 
@@ -1148,8 +1155,6 @@ func (c *Client) measureDownloadTracked(
 	run int,
 	activity *loadActivity,
 ) (ThroughputSample, error) {
-	_netspeedProgress := nsBeginProgress("download measurement")
-	defer _netspeedProgress.Done("complete")
 	if numBytes < 0 || numBytes > c.maxTransferBytes {
 		return ThroughputSample{}, fmt.Errorf("download size %d exceeds negotiated maximum %d", numBytes, c.maxTransferBytes)
 	}
@@ -1310,7 +1315,7 @@ func consumeExactBody(reader io.Reader, expected int64) (int64, error) {
 	if expected < math.MaxInt64 {
 		limit++
 	}
-	n, err := io.Copy(io.Discard, io.LimitReader(reader, limit))
+	n, err := protocol.DiscardBounded(reader, limit)
 	if err != nil {
 		return n, err
 	}
@@ -1352,8 +1357,6 @@ func decodeLimitedJSON(reader io.Reader, maxBytes int64, destination any) error 
 // measureUpload streams one bounded request and requires a receipt proving the
 // server consumed the exact body.
 func (c *Client) measureUpload(ctx context.Context, profileName string, numBytes int64, run int) (ThroughputSample, error) {
-	_netspeedProgress := nsBeginProgress("upload measurement")
-	defer _netspeedProgress.Done("complete")
 	return c.measureUploadTracked(ctx, profileName, numBytes, run, nil)
 }
 
@@ -1364,8 +1367,6 @@ func (c *Client) measureUploadTracked(
 	run int,
 	activity *loadActivity,
 ) (ThroughputSample, error) {
-	_netspeedProgress := nsBeginProgress("upload measurement")
-	defer _netspeedProgress.Done("complete")
 	if numBytes < 0 || numBytes > c.maxTransferBytes {
 		return ThroughputSample{}, fmt.Errorf("upload size %d exceeds negotiated maximum %d", numBytes, c.maxTransferBytes)
 	}
@@ -1444,8 +1445,6 @@ func (c *Client) measureUploadTracked(
 
 // runPacketLossTest runs the WebRTC packet loss test.
 func (c *Client) runPacketLossTest(ctx context.Context) (*PacketLossResult, error) {
-	_netspeedProgress := nsBeginProgress("packet delivery test")
-	defer _netspeedProgress.Done("complete")
 	// Use WebRTC implementation with pion/webrtc
 	return c.runPacketLossTestWebRTC(ctx)
 }
@@ -1472,8 +1471,6 @@ func throughputValues(samples []ThroughputSample, direction string) []float64 {
 }
 
 func latencyValues(samples []LatencySample, condition string, requireOverlap bool) []float64 {
-	_netspeedProgress := nsBeginProgress("latency probes")
-	defer _netspeedProgress.Done("complete")
 	values := make([]float64, 0, len(samples))
 	for _, sample := range samples {
 		if sample.Condition != condition || (requireOverlap && !sample.LoadOverlapped) {
@@ -1531,8 +1528,6 @@ func hasImpreciseTiming(results *Results) bool {
 }
 
 func countWindows(samples []ThroughputSample, direction string) int {
-	_netspeedProgress := nsBeginProgress("sustained measurement window")
-	defer _netspeedProgress.Done("complete")
 	count := 0
 	for _, sample := range samples {
 		if sample.Direction == direction && (sample.SampleKind == "window" || sample.Profile == "window") {
@@ -1543,8 +1538,6 @@ func countWindows(samples []ThroughputSample, direction string) int {
 }
 
 func countLatency(samples []LatencySample, condition string, overlapOnly bool) int {
-	_netspeedProgress := nsBeginProgress("latency probes")
-	defer _netspeedProgress.Done("complete")
 	count := 0
 	for _, sample := range samples {
 		if sample.Condition == condition && (!overlapOnly || sample.LoadOverlapped) {

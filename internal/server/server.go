@@ -24,9 +24,10 @@ import (
 
 // Server is the main netspeedd HTTP server.
 type Server struct {
-	cfg        *config.Config
-	httpServer *http.Server
-	tlsConfig  *tls.Config
+	transferLog transferLog
+	cfg         *config.Config
+	httpServer  *http.Server
+	tlsConfig   *tls.Config
 
 	metaProvider  meta.Provider
 	geoipCloser   io.Closer
@@ -273,6 +274,8 @@ func (s *Server) Run() error {
 		return fmt.Errorf("failed to create listener: %w", err)
 	}
 
+	s.transferLog.start(func(line string) { log.Print(line) })
+	defer s.transferLog.stop()
 	if s.cfg.TLSEnabled() {
 		log.Printf("TLS enabled with minimum version TLS 1.2")
 		err = s.httpServer.ServeTLS(listener, "", "")
@@ -303,12 +306,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+	if err := s.transferLog.drain(ctx); err != nil {
+		return err
+	}
 	return s.closeDependencies()
 }
 
 // Close force-closes HTTP connections and then closes dependencies. It is
 // intended for listener/startup failure paths, not normal graceful shutdown.
 func (s *Server) Close() error {
+	defer s.transferLog.stop()
 	sessions := s.stopWebSockets()
 	var closeErrors []error
 	if s.httpServer != nil {

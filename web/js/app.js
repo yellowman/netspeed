@@ -350,7 +350,7 @@
                 if (!state.isRunning || state.currentStage !== direction) return;
                 updateHeroValue(direction, mbps);
                 if (elements.progressFill) {
-                    elements.progressFill.style.width = `${100 * (1 + completed) / (1 + windows)}%`;
+                    setProgressFraction((1 + completed) / (1 + windows));
                 }
             },
             onLatencyProgress: handleLatencyProgress,
@@ -408,6 +408,9 @@
      * Reset results display
      */
     function resetResults() {
+        if (latencyFrame !== null) cancelAnimationFrame(latencyFrame);
+        latencyFrame = null;
+        pendingLatency.clear();
         state.stageOutcomes = {};
         state.measurementEvents = [];
         state.downloadSamples = [];
@@ -541,7 +544,7 @@
         }
 
         if (elements.progressFill && !isRunning && !isComplete && !isFailed) {
-            elements.progressFill.style.width = '0%';
+            setProgressFraction(0);
         }
     }
 
@@ -642,7 +645,7 @@
         if (stage === 'packet-loss') elements.pauseButton.disabled = true;
         // Begin each timed stage with an empty bar.
         if (elements.progressFill && ['download', 'upload', 'packet-loss'].includes(stage)) {
-            elements.progressFill.style.width = '0%';
+            setProgressFraction(0);
         }
     }
 
@@ -706,106 +709,50 @@
             recordMeasurementEvent('latency', { condition, rttMs: sample.rttMs, timingResolutionLimited: sample.timingResolutionLimited === true, transport: sample.probeTransport, connectionReused: sample.connectionReused, loadOverlapped: sample.loadOverlapped });
         }
 
-        const conditionSamples = state.latencySamples.filter(s => s.condition === condition);
-        const values = conditionSamples.filter(s => !s.timingResolutionLimited && Number.isFinite(s.rttMs)).map(s => s.rttMs);
-        const sampleLabel = Number.isFinite(sample.rttMs) ? `${sample.rttMs.toFixed(1)} ms` : 'Below timer resolution';
+        // Keep every table row and observation, but draw only the latest
+        // statistics for each condition in the next display frame.
+        if (condition !== 'unloaded' && elements[`${condition}LatencyTable`]) {
+            const row = document.createElement('tr');
+            const label = Number.isFinite(sample.rttMs) ? `${sample.rttMs.toFixed(1)} ms` : 'Below timer resolution';
+            row.innerHTML = `<td>${current}</td><td>${label}</td>`;
+            elements[`${condition}LatencyTable`].appendChild(row);
+        }
+        pendingLatency.set(condition, { current, total });
+        if (latencyFrame === null) latencyFrame = requestAnimationFrame(flushLatency);
+    }
 
+    const pendingLatency = new Map();
+    let latencyFrame = null;
+
+    function flushLatency() {
+        latencyFrame = null;
+        for (const [condition, { current, total }] of pendingLatency) {
+            renderLatency(condition, current, total);
+        }
+        pendingLatency.clear();
+    }
+
+    function renderLatency(condition, current, total) {
+        const values = state.latencySamples.filter(s => s.condition === condition && !s.timingResolutionLimited && Number.isFinite(s.rttMs)).map(s => s.rttMs);
+        const median = values.length ? Charts.median(values).toFixed(1) : null;
+        const summary = elements[`${condition}LatencySummary`];
+        if (summary && median !== null) summary.textContent = `${median} ms`;
+        const count = elements[`${condition}LatencyCount`];
+        if (count) count.textContent = `${current}/${total}`;
         if (condition === 'unloaded') {
-            // Update hero latency value
-            const medianLatency = Charts.median(values);
-            if (elements.latencyValue) {
-                setReading(elements.latencyValue, values.length ? medianLatency.toFixed(1) : 'Below resolution');
+            setReading(elements.latencyValue, median ?? 'Below resolution');
+            if (values.length) {
+                if (elements.unloadedMin) elements.unloadedMin.textContent = `${Math.min(...values).toFixed(1)} ms`;
+                if (elements.unloadedMedian) elements.unloadedMedian.textContent = `${median} ms`;
+                if (elements.unloadedMax) elements.unloadedMax.textContent = `${Math.max(...values).toFixed(1)} ms`;
             }
-
-            // Update count badge
-            if (elements.unloadedLatencyCount) {
-                elements.unloadedLatencyCount.textContent = `${current}/${total}`;
-            }
-
-            // Update summary
-            if (elements.unloadedLatencySummary && values.length > 0) {
-                const min = Math.min(...values);
-                const max = Math.max(...values);
-                elements.unloadedLatencySummary.textContent = `${Charts.median(values).toFixed(1)} ms`;
-            }
-
-            // Update stats
-            if (values.length > 0) {
-                const min = Math.min(...values);
-                const max = Math.max(...values);
-                const median = Charts.median(values);
-                if (elements.unloadedMin) elements.unloadedMin.textContent = `${min.toFixed(1)} ms`;
-                if (elements.unloadedMedian) elements.unloadedMedian.textContent = `${median.toFixed(1)} ms`;
-                if (elements.unloadedMax) elements.unloadedMax.textContent = `${max.toFixed(1)} ms`;
-
-                // Update box plot - use fixed viewBox width (CSS handles responsiveness)
-                if (elements.unloadedLatencyBoxPlot && values.length >= 2) {
-                    Charts.boxPlot(elements.unloadedLatencyBoxPlot, values, {
-                        width: 300,
-                        height: 60,
-                        barColor: 'var(--color-latency)',
-                        unit: 'ms'
-                    });
-                }
-            }
-        } else if (condition === 'download') {
-            // Update count badge
-            if (elements.downloadLatencyCount) {
-                elements.downloadLatencyCount.textContent = `${current}/5`;
-            }
-
-            // Update summary
-            if (elements.downloadLatencySummary && values.length > 0) {
-                const min = Math.min(...values);
-                const max = Math.max(...values);
-                elements.downloadLatencySummary.textContent = `${Charts.median(values).toFixed(1)} ms`;
-            }
-
-            // Update table
-            if (elements.downloadLatencyTable) {
-                const row = document.createElement('tr');
-                row.innerHTML = `<td>${current}</td><td>${sampleLabel}</td>`;
-                elements.downloadLatencyTable.appendChild(row);
-            }
-
-            // Update box plot - use fixed viewBox width (CSS handles responsiveness)
-            if (elements.downloadLatencyBoxPlot && values.length >= 2) {
-                Charts.boxPlot(elements.downloadLatencyBoxPlot, values, {
-                    width: 300,
-                    height: 60,
-                    barColor: 'var(--color-download)',
-                    unit: 'ms'
-                });
-            }
-        } else if (condition === 'upload') {
-            // Update count badge
-            if (elements.uploadLatencyCount) {
-                elements.uploadLatencyCount.textContent = `${current}/5`;
-            }
-
-            // Update summary
-            if (elements.uploadLatencySummary && values.length > 0) {
-                const min = Math.min(...values);
-                const max = Math.max(...values);
-                elements.uploadLatencySummary.textContent = `${Charts.median(values).toFixed(1)} ms`;
-            }
-
-            // Update table
-            if (elements.uploadLatencyTable) {
-                const row = document.createElement('tr');
-                row.innerHTML = `<td>${current}</td><td>${sampleLabel}</td>`;
-                elements.uploadLatencyTable.appendChild(row);
-            }
-
-            // Update box plot - use fixed viewBox width (CSS handles responsiveness)
-            if (elements.uploadLatencyBoxPlot && values.length >= 2) {
-                Charts.boxPlot(elements.uploadLatencyBoxPlot, values, {
-                    width: 300,
-                    height: 60,
-                    barColor: 'var(--color-upload)',
-                    unit: 'ms'
-                });
-            }
+        }
+        const plot = elements[`${condition}LatencyBoxPlot`];
+        if (plot && values.length >= 2) {
+            Charts.boxPlot(plot, values, {
+                width: 300, height: 60, unit: 'ms',
+                barColor: `var(--color-${condition === 'unloaded' ? 'latency' : condition})`
+            });
         }
     }
 
@@ -815,10 +762,10 @@
      * not the loss percentage (which would be misleadingly high)
      */
     function handlePacketLossProgress(sent, total, received) {
+        if (sent !== total && sent % Math.max(1, Math.floor(total / 100))) return;
         // Use main progress bar for packet loss test
         if (elements.progressFill) {
-            const percent = (sent / total) * 100;
-            elements.progressFill.style.width = `${percent}%`;
+            setProgressFraction(sent / total);
         }
 
         // Update main status text with packet loss progress
@@ -847,6 +794,10 @@
      * Handle test completion
      */
     function handleComplete(results, summary, quality) {
+        if (latencyFrame !== null) {
+            cancelAnimationFrame(latencyFrame);
+            flushLatency();
+        }
         state.summary = summary;
         state.quality = quality;
         state.packetLoss = results.packetLoss;
@@ -1177,21 +1128,26 @@
 
         if (!Number.isFinite(value)) {
             setReading(valueEl, 'Not measured');
-            if (unitEl) unitEl.textContent = '';
+            if (unitEl && unitEl.textContent !== '') unitEl.textContent = '';
         } else if (value >= 1000) {
             setReading(valueEl, (value / 1000).toFixed(2));
-            if (unitEl) unitEl.textContent = 'Gbps';
+            if (unitEl && unitEl.textContent !== 'Gbps') unitEl.textContent = 'Gbps';
         } else {
             setReading(valueEl, value.toFixed(1));
-            if (unitEl) unitEl.textContent = 'Mbps';
+            if (unitEl && unitEl.textContent !== 'Mbps') unitEl.textContent = 'Mbps';
         }
     }
 
     function setReading(element, text) {
-        if (!element) return;
+        if (!element || element.textContent === text) return;
         const parts = /^(-?\d+)(\.\d+)$/.exec(text);
         element.classList.toggle('metric-unavailable', !parts);
         if (parts && document.body.dataset.interface === 'standard' && element.closest('.primary-metrics')) {
+            if (element.children.length === 2 && element.lastElementChild.classList.contains('metric-fraction')) {
+                if (element.firstElementChild.textContent !== parts[1]) element.firstElementChild.textContent = parts[1];
+                if (element.lastElementChild.textContent !== parts[2]) element.lastElementChild.textContent = parts[2];
+                return;
+            }
             const integer = document.createElement('span'); integer.textContent = parts[1];
             const fraction = document.createElement('span'); fraction.className = 'metric-fraction'; fraction.textContent = parts[2];
             element.replaceChildren(integer, fraction);
@@ -1215,7 +1171,7 @@
         });
         window.NetspeedEvidence?.updateLive({
             meta: state.meta, startTime: state.testStartTime,
-            throughputSamples: [...state.downloadSamples, ...state.uploadSamples],
+            transfer: sample,
             latencySamples: state.latencySamples,
             httpTransport: SpeedTest.getResults().httpTransport
         });
@@ -1565,6 +1521,11 @@
         }
     }
 
+    // Scale the paint layer without relaying out the page on each frame.
+    function setProgressFraction(fraction) {
+        elements.progressFill.style.transform = `scaleX(${Math.min(1, Math.max(0, fraction))})`;
+    }
+
     /**
      * Update progress indicator
      */
@@ -1574,7 +1535,7 @@
             const fraction = baselineWindows
                 ? (current / total) / (1 + baselineWindows)
                 : (current + 1) / (total + 1);
-            elements.progressFill.style.width = `${100 * fraction}%`;
+            setProgressFraction(fraction);
         }
 
         if (elements.progressStatus) {

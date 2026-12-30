@@ -1,29 +1,70 @@
 #include "progress.h"
-#include <stdarg.h>
-#include <stdio.h>
+
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <time.h>
 #include <unistd.h>
-static int forced = -1;
-static struct timespec started;
-static int initialized;
-void ns_progress_force(int enabled) { forced = enabled ? 1 : 0; }
-int ns_progress_enabled(void) {
-    const char *v;
-    if (forced >= 0) return forced;
-    v = getenv("NETSPEED_PROGRESS");
-    if (v) return strcmp(v,"0") && strcasecmp(v,"false") && strcasecmp(v,"no");
-    return isatty(STDERR_FILENO);
+
+/* Keep a single pending reading even if the terminal is much slower than
+ * the network. The writer releases the mutex before any formatting or I/O. */
+typedef struct {
+    const char *stage;
+    int current;
+    int total;
+    double value;
+} reading_t;
+
+static pthread_t writer;
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
+static reading_t pending;
+static bool stopping;
+
+static void *progress_writer(void *opaque)
+{
+    output_t *output = opaque;
+    pthread_mutex_lock(&mutex);
+    for (;;) {
+        while (!pending.stage && !stopping) pthread_cond_wait(&wake, &mutex);
+        if (!pending.stage) break;
+        reading_t r = pending;
+        pending.stage = NULL;
+        pthread_mutex_unlock(&mutex);
+        output_progress(output, r.stage, r.current, r.total, r.value);
+        pthread_mutex_lock(&mutex);
+    }
+    pthread_mutex_unlock(&mutex);
+    return NULL;
 }
-void ns_progress(const char *format, ...) {
-    struct timespec now; double elapsed; va_list ap;
-    if (!ns_progress_enabled()) return;
-    if (!initialized) { clock_gettime(CLOCK_MONOTONIC, &started); initialized=1; }
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    elapsed=(double)(now.tv_sec-started.tv_sec)+(double)(now.tv_nsec-started.tv_nsec)/1000000000.0;
-    fprintf(stderr,"[%6.1fs] ",elapsed);
-    va_start(ap,format); vfprintf(stderr,format,ap); va_end(ap);
-    fputc('\n',stderr); fflush(stderr);
+
+bool ns_progress_start(output_t *output)
+{
+    const char *env = getenv("NETSPEED_PROGRESS");
+    bool enabled = env && *env
+        ? strcmp(env, "0") && strcasecmp(env, "false") && strcasecmp(env, "no")
+        : output->verbose || isatty(STDERR_FILENO);
+    if (!enabled || output->quiet) return false;
+    stopping = false;
+    return pthread_create(&writer, NULL, progress_writer, output) == 0;
+}
+
+void ns_progress_update(const char *stage, int current, int total, double value)
+{
+    if (strcmp(stage, "packet-loss") == 0 && total > 100 &&
+        current != total && current % (total / 100) != 0) return;
+    pthread_mutex_lock(&mutex);
+    /* Stage names in the CLI are string literals. */
+    pending = (reading_t){stage, current, total, value};
+    pthread_cond_signal(&wake);
+    pthread_mutex_unlock(&mutex);
+}
+
+void ns_progress_stop(void)
+{
+    pthread_mutex_lock(&mutex);
+    stopping = true;
+    pthread_cond_signal(&wake);
+    pthread_mutex_unlock(&mutex);
+    pthread_join(writer, NULL);
 }

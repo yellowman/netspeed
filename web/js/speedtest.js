@@ -962,8 +962,9 @@ const SpeedTest = (function() {
         if (current?.responseStart > 0 && current.responseEnd > 0) return current;
         if (typeof PerformanceObserver === 'undefined') return null;
 
-        // Fetch can settle just before its timing entry is published. Buffered
-        // delivery also covers entries published between lookup and subscribe.
+        // Fetch may settle just before timing is published. Subscribe first,
+        // then check this URL again to close the race. Replaying the entire
+        // resource buffer here would also copy every unrelated bulk request.
         const signal = abortController?.signal;
         if (signal?.aborted) return null;
         return new Promise(resolve => {
@@ -981,7 +982,9 @@ const SpeedTest = (function() {
             const timer = setTimeout(cancel, 50);
             signal?.addEventListener('abort', cancel);
             try {
-                observer.observe({ type: 'resource', buffered: true });
+                observer.observe({ entryTypes: ['resource'] });
+                const entry = matching(performance.getEntriesByName(absoluteUrl, 'resource'));
+                if (entry) finish(entry);
             } catch {
                 cancel();
             }
@@ -1215,12 +1218,13 @@ const SpeedTest = (function() {
 
         let durationMs;
         let timingSource;
-        if (activity) {
+        if (activity || profile === 'warmup') {
+            // Warmup isn't scored and needs no timing entry.
             // A window uses one aggregate wall clock; looking up Resource Timing
             // for every component request would insert an artificial idle gap
             // before the worker can start its next bounded transfer.
             durationMs = manualEnd - manualStart;
-            timingSource = 'window-component';
+            timingSource = activity ? 'window-component' : 'warmup';
         } else {
             const timing = await getResourceTiming(url);
             if (timing && timing.responseStart > 0 && timing.responseEnd > 0) {
@@ -1420,6 +1424,7 @@ const SpeedTest = (function() {
         const manualStart = performance.now();
         const response = await fetch(url, requestOptions({
             method: request.method,
+            priority: 'high',
             cache: 'no-store',
             signal: abortController?.signal,
             headers: measurementHeaders({ Accept: 'application/octet-stream' })
@@ -1610,17 +1615,19 @@ const SpeedTest = (function() {
             // Only HTTP fallback has the entire admission budget available.
             const reserved = websocketLatency && !websocketLatency.disabled() ? 1 : 0;
             const warmupConcurrency = Math.max(1, Math.min(6, serverMaxConcurrentTransfersPerClient - reserved));
+            // Warm each connection without multiplying the unscored 100 kB
+            // budget by the number of workers on a slow or asymmetric link.
+            const bytes = Math.min(32768, Math.floor(ALL_DOWNLOAD_PROFILES['100kB'].bytes / warmupConcurrency));
             const downloadPromises = [];
             for (let i = 0; i < warmupConcurrency; i++) {
                 downloadPromises.push(
-                    runDownload(ALL_DOWNLOAD_PROFILES['100kB'].bytes, 'warmup', i)
+                    runDownload(bytes, 'warmup', i)
                         .catch(() => {}) // Ignore individual failures
                 );
             }
             await Promise.all(downloadPromises);
 
             const uploadPromises = [];
-            const bytes = ALL_UPLOAD_PROFILES['100kB'].bytes;
             const payload = fixedUploadBody(bytes);
             for (let i = 0; i < warmupConcurrency; i++) {
                 uploadPromises.push(

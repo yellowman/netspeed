@@ -94,20 +94,25 @@ func displayVersion(version string) string {
 
 // Progress updates the progress display.
 func (o *Output) Progress(stage string, current, total int, value float64) {
-	if o.cfg.JSON || o.cfg.CSV || o.cfg.Quiet {
+	if o.cfg.Quiet || total <= 0 {
 		return
 	}
-
 	o.mu.Lock()
 	defer o.mu.Unlock()
-
+	var valueStr string
+	switch stage {
+	case "download", "upload", "download baseline", "upload baseline":
+		valueStr = fmt.Sprintf("%.1f Mbps", value)
+	case "latency", "loaded-latency":
+		valueStr = fmt.Sprintf("%.1f ms", value)
+	}
 	if !o.cfg.Interactive {
-		// Non-interactive: just print progress
-		if o.cfg.Verbose {
-			fmt.Printf("%s: %d/%d (%.1f)\n", stage, current, total, value)
-		}
+		fmt.Fprintf(os.Stderr, "%s: %d/%d %s\n", stage, current, total, valueStr)
 		return
 	}
+	if stage == "loaded-latency" {
+		return
+	} // Keep the sustained bar visible.
 
 	// Interactive: show progress bar
 	percent := float64(current) / float64(total)
@@ -122,27 +127,17 @@ func (o *Output) Progress(stage string, current, total int, value float64) {
 	}
 	bar += strings.Repeat(" ", max(0, empty))
 
-	var valueStr string
-	switch stage {
-	case "download", "upload":
-		valueStr = fmt.Sprintf("%.1f Mbps", value)
-	case "latency":
-		valueStr = fmt.Sprintf("%.1f ms", value)
-	default:
-		valueStr = fmt.Sprintf("%.1f", value)
-	}
-
 	label := []rune(stage)
 	if len(label) != 0 {
 		label[0] = unicode.ToUpper(label[0])
 	}
-	fmt.Printf("\r%-12s [%s] %3.0f%% %s\033[K", string(label)+":", bar, percent*100, valueStr)
+	fmt.Fprintf(os.Stderr, "\r%-19s [%s] %3.0f%% %s\033[K", string(label)+":", bar, percent*100, valueStr)
 }
 
 // ClearProgress clears the progress line.
 func (o *Output) ClearProgress() {
 	if o.cfg.Interactive {
-		fmt.Print("\r" + strings.Repeat(" ", 60) + "\r")
+		fmt.Fprint(os.Stderr, "\r\033[K")
 	}
 }
 
@@ -157,7 +152,6 @@ func (o *Output) Error(msg string) {
 
 // Results prints the final results.
 func (o *Output) Results(r *client.Results) {
-	o.ClearProgress()
 
 	fmt.Println()
 	fmt.Println(strings.Repeat("─", 48))

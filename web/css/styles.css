@@ -88,7 +88,7 @@ button:disabled { cursor: default; opacity: .45; }
 .btn-primary { color: var(--surface); background: var(--accent); border-color: var(--accent); font-weight: 550; }
 .progress-inline { min-width: 160px; max-width: 360px; color: var(--muted); font-size: 13px; text-align: right; }
 .progress-track { height: 2px; background: var(--rule); margin-top: 8px; overflow: hidden; }
-#progressFill { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+#progressFill { height: 100%; background: var(--accent); transform-origin: left; transform: scaleX(0); transition: transform .1s linear; }
 .stage-rail { list-style: none; display: flex; margin: 0; padding: 24px 0; gap: 16px; border-bottom: 1px solid var(--rule); }
 body[data-interface="standard"] .stage-rail { display: none; }
 .stage-rail li { min-width: 0; flex: 1; color: var(--muted); font-size: 12px; }
@@ -468,7 +468,7 @@ body[data-interface="standard"] .measurement-figure[data-direction="download"] .
 body[data-interface="standard"] .measurement-figure[data-direction="upload"] .sparkline-line { stroke: var(--up); }
 body[data-interface="standard"] .measurement-signature { text-align: center; }
 .hero-status-track { height: 2px; background: var(--rule); overflow: hidden; }
-.hero-status-track > span { display: block; height: 100%; width: var(--measurement-progress, 0%); background: var(--accent); transition: width .25s; }
+.hero-status-track > span { display: block; height: 100%; transform-origin: left; transform: scaleX(calc(var(--completed-percent, 0) / 100)); background: var(--accent); transition: transform .18s; }
 body[data-run-state="failed"] .hero-status-track > span { background: var(--error); }
 
 /* When results arrive, make space for the measurements and their evidence. */

@@ -54,11 +54,16 @@ void output_header(const output_t *output, const char *server_url)
 void output_progress(const output_t *output, const char *stage,
                      int current, int total, double value)
 {
-    if (output->json_mode || output->csv_mode || output->quiet || total <= 0) return;
-    if (!output->interactive) {
-        if (output->verbose) printf("%s: %d/%d (%.1f)\n", stage, current, total, value);
+    if (output->quiet || total <= 0) return;
+    const char *unit = strstr(stage, "latency") ? " ms" :
+                       (strstr(stage, "download") || strstr(stage, "upload")) ? " Mbps" : "";
+    char reading[48] = "";
+    if (*unit) snprintf(reading, sizeof(reading), "%.1f%s", value, unit);
+    if (!output->interactive || !isatty(STDERR_FILENO)) {
+        fprintf(stderr, "%s: %d/%d %s\n", stage, current, total, reading);
         return;
     }
+    if (!strcmp(stage, "loaded-latency")) return;
     double fraction = (double)current / (double)total;
     if (fraction < 0) fraction = 0;
     if (fraction > 1) fraction = 1;
@@ -69,18 +74,12 @@ void output_progress(const output_t *output, const char *stage,
     if (position < 20) bar[position++] = '>';
     while (position < 20) bar[position++] = ' ';
     bar[position] = '\0';
-    const char *unit = strstr(stage, "latency") ? " ms" :
-                       (!strcmp(stage, "download") || !strcmp(stage, "upload")) ? " Mbps" : "";
-    printf("\r%-15s [%s] %3.0f%% %.1f%s\033[K", stage, bar, fraction * 100, value, unit);
-    fflush(stdout);
+    fprintf(stderr, "\r%-18s [%s] %3.0f%% %s\033[K", stage, bar, fraction * 100, reading);
 }
 
 void output_clear_progress(const output_t *output)
 {
-    if (output->interactive) {
-        printf("\r%70s\r", "");
-        fflush(stdout);
-    }
+    if (output->interactive && isatty(STDERR_FILENO)) fprintf(stderr, "\r\033[K");
 }
 
 static const char *grade_color(const output_t *output, const char *grade)
@@ -108,7 +107,6 @@ static void print_directional(const char *label, bool available, double loss,
 
 void output_results(const output_t *output, const results_t *results)
 {
-    output_clear_progress(output);
     printf("\n────────────────────────────────────────────────\n");
     printf("%s                    RESULTS%s\n", color(output, BOLD), reset(output));
     printf("────────────────────────────────────────────────\n");

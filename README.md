@@ -650,6 +650,12 @@ covering receipts, unavailable/failed stages, all three interfaces at
 320/390/768/1440 pixels, both themes, evidence navigation, and shared results.
 Set `NETSPEED_BROWSER=/usr/local/bin/chrome` if Chromium is not found automatically.
 
+## Measurement performance
+
+The browser warms each available HTTP connection with up to 32 KB, bounded by 100 KB per direction. Calibration sizes, sustained windows and the loaded-probe quorum are unchanged. During a window, native clients show a running rate from completed, verified transfers at most ten times per second. The final sample includes drain time. Slow terminals can skip intermediate updates without blocking the network workers.
+
+On successful downloads, uploads and HTTP probes, `netspeedd` appends the measurement details to the access record. One writer handles up to 256 queued records (1 MB total). Overflow and oversized records use synchronous logging. Error logging is unchanged.
+
 ## Native client progress
 
 Native Go measurements use Windows' high-resolution performance counter for

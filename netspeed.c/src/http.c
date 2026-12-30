@@ -11,7 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include "progress.h"
 
 #define USER_AGENT "netspeed-c/" NETSPEED_VERSION
 #define RESPONSE_SLACK 1
@@ -37,9 +36,6 @@ typedef struct {
 typedef struct {
     int64_t remaining;
     int64_t transferred;
-    struct timespec first_read_at;
-    struct timespec last_read_at;
-    bool first_read;
     const http_activity_t *activity;
     bool activity_active;
 } read_state_t;
@@ -120,14 +116,17 @@ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *opaque)
         return 0;
     }
 
-    struct timespec now;
-    timing_now(&now);
+    /* For an exact download only the first and last callback timestamps
+     * enter the body duration. Buffered control replies have no known end. */
     if (!state->first_body) {
         state->first_body = true;
-        state->first_body_at = now;
+        timing_now(&state->first_body_at);
+        state->last_body_at = state->first_body_at;
         activity_begin(state->activity, &state->activity_active);
+    } else if (state->expected_bytes < 0 ||
+               state->expected_bytes - state->response->transferred_bytes == (int64_t)len) {
+        timing_now(&state->last_body_at);
     }
-    state->last_body_at = now;
 
     if (state->response->transferred_bytes > INT64_MAX - (int64_t)len) {
         state->overflow = true;
@@ -289,14 +288,9 @@ static size_t read_callback(char *buffer, size_t size, size_t nitems, void *opaq
         len = (size_t)state->remaining;
     }
     memset(buffer, 0, len);
-    struct timespec now;
-    timing_now(&now);
-    if (!state->first_read) {
-        state->first_read = true;
-        state->first_read_at = now;
+    if (state->transferred == 0) {
         activity_begin(state->activity, &state->activity_active);
     }
-    state->last_read_at = now;
     state->remaining -= (int64_t)len;
     state->transferred += (int64_t)len;
     return len;
@@ -340,34 +334,27 @@ static struct curl_slist *request_headers(const http_client_t *client,
                                           const char *content_type,
                                           const char *content_encoding)
 {
-    struct curl_slist *headers = NULL;
-    headers = curl_slist_append(headers, "Accept: */*");
-    headers = curl_slist_append(headers, "Accept-Encoding: identity");
-    headers = curl_slist_append(headers, "Cache-Control: no-store, no-transform");
-    headers = curl_slist_append(headers, "Pragma: no-cache");
-    headers = curl_slist_append(headers, "Expect:");
-    if (content_type) {
-        char line[192];
-        snprintf(line, sizeof(line), "Content-Type: %s", content_type);
-        headers = curl_slist_append(headers, line);
-    }
-    if (content_encoding) {
-        char line[192];
-        snprintf(line, sizeof(line), "Content-Encoding: %s", content_encoding);
-        headers = curl_slist_append(headers, line);
-    }
+    char authorization[MAX_TOKEN_LEN + 32];
     if (client->access_token[0]) {
-        size_t needed = strlen(client->access_token) + 32;
-        char *line = malloc(needed);
-        if (!line) {
-            curl_slist_free_all(headers);
-            return NULL;
-        }
-        snprintf(line, needed, "Authorization: Bearer %s", client->access_token);
-        headers = curl_slist_append(headers, line);
-        free(line);
+        snprintf(authorization, sizeof(authorization), "Authorization: Bearer %s",
+                 client->access_token);
+    }
+    const char *lines[] = {
+        "Accept: */*", "Accept-Encoding: identity", "Cache-Control: no-store, no-transform",
+        "Pragma: no-cache", "Expect:", content_type, content_encoding,
+        client->access_token[0] ? authorization : NULL
+    };
+    struct curl_slist *headers = NULL;
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+        if (!lines[i]) continue;
+        struct curl_slist *next = curl_slist_append(headers, lines[i]);
+        if (!next) goto fail;
+        headers = next;
     }
     return headers;
+fail:
+    curl_slist_free_all(headers);
+    return NULL;
 }
 
 static void configure_common(http_session_t *session, const char *url,
@@ -401,12 +388,10 @@ static void configure_common(http_session_t *session, const char *url,
     curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, progress_callback);
     curl_easy_setopt(easy, CURLOPT_XFERINFODATA, session);
     curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L);
-#ifdef CURLOPT_BUFFERSIZE
-    curl_easy_setopt(easy, CURLOPT_BUFFERSIZE, 4L * 1024L * 1024L);
-#endif
-#ifdef CURLOPT_UPLOAD_BUFFERSIZE
-    curl_easy_setopt(easy, CURLOPT_UPLOAD_BUFFERSIZE, 4L * 1024L * 1024L);
-#endif
+    /* CURLOPT_BUFFERSIZE is an enum, so #ifdef never enabled it.
+     * Leave small responses at the libcurl default. */
+    if (write_state->mode == BODY_DISCARD && write_state->expected_bytes >= 65536)
+        curl_easy_setopt(easy, CURLOPT_BUFFERSIZE, 65536L);
 }
 
 static int finish_request(http_session_t *session, http_response_t *response,
@@ -488,7 +473,6 @@ static int finish_request(http_session_t *session, http_response_t *response,
 }
 
 static int perform(http_session_t *session, const char *path, const char *method,
-                   const char *content_type, const char *content_encoding,
                    body_mode_t body_mode, size_t max_body,
                    int64_t expected_download, read_state_t *read_state,
                    const http_activity_t *activity, http_response_t *response)
@@ -502,8 +486,16 @@ static int perform(http_session_t *session, const char *path, const char *method
         snprintf(session->error, sizeof(session->error), "%s", "request URL is too long");
         return ERR_ARGS;
     }
-    struct curl_slist *headers = request_headers(session->client, content_type,
-                                                 content_encoding);
+    /* A session belongs to one worker and one immutable client. The only
+     * two header sets used by perform are GET/HEAD and binary POST. JSON
+     * POSTs have a separate path and never borrow the binary headers. */
+    struct curl_slist **slot = read_state ? &session->upload_headers : &session->get_headers;
+    if (!*slot) {
+        *slot = read_state ? request_headers(session->client, "Content-Type: application/octet-stream",
+                                             "Content-Encoding: identity")
+                           : request_headers(session->client, NULL, NULL);
+    }
+    struct curl_slist *headers = *slot;
     if (!headers) {
         return ERR_MEMORY;
     }
@@ -540,9 +532,7 @@ static int perform(http_session_t *session, const char *path, const char *method
     if (read_state) {
         activity_end(read_state->activity, &read_state->activity_active);
     }
-    int result = finish_request(session, response, &write_state, code);
-    curl_slist_free_all(headers);
-    return result;
+    return finish_request(session, response, &write_state, code);
 }
 
 int http_global_init(void)
@@ -605,6 +595,8 @@ void http_session_cleanup(http_session_t *session)
     if (session->easy) {
         curl_easy_cleanup(session->easy);
     }
+    curl_slist_free_all(session->get_headers);
+    curl_slist_free_all(session->upload_headers);
     memset(session, 0, sizeof(*session));
 }
 
@@ -630,7 +622,7 @@ void http_response_free(http_response_t *response)
 int http_get_json(http_session_t *session, const char *path,
                   size_t max_body, http_response_t *response)
 {
-    return perform(session, path, "GET", NULL, NULL, BODY_BUFFER, max_body,
+    return perform(session, path, "GET", BODY_BUFFER, max_body,
                    -1, NULL, NULL, response);
 }
 
@@ -646,7 +638,7 @@ int http_post_json(http_session_t *session, const char *path,
     if (join_url(session->client->base_url, path, url, sizeof(url)) != 0) {
         return ERR_ARGS;
     }
-    struct curl_slist *headers = request_headers(session->client, "application/json", NULL);
+    struct curl_slist *headers = request_headers(session->client, "Content-Type: application/json", NULL);
     if (!headers) {
         return ERR_MEMORY;
     }
@@ -674,7 +666,7 @@ int http_measure_download(http_session_t *session, const char *path,
     if (expected_bytes < 0) {
         return ERR_ARGS;
     }
-    return perform(session, path, "GET", NULL, NULL, BODY_DISCARD, 0,
+    return perform(session, path, "GET", BODY_DISCARD, 0,
                    expected_bytes, NULL, activity, response);
 }
 
@@ -684,7 +676,7 @@ int http_measure_empty(http_session_t *session, const char *path,
     if (!method || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0)) {
         return ERR_ARGS;
     }
-    return perform(session, path, method, NULL, NULL, BODY_DISCARD, 0, 0,
+    return perform(session, path, method, BODY_DISCARD, 0, 0,
                    NULL, NULL, response);
 }
 
@@ -699,7 +691,7 @@ int http_measure_upload(http_session_t *session, const char *path,
         .remaining = bytes,
         .activity = activity,
     };
-    int result = perform(session, path, "POST", "application/octet-stream", "identity",
+    int result = perform(session, path, "POST",
                          BODY_BUFFER, max_response, -1, &read_state, NULL, response);
     if (result == ERR_OK && read_state.transferred != bytes) {
         snprintf(session->error, sizeof(session->error),

@@ -16,6 +16,7 @@ import (
 	compatclient "github.com/yellowman/netspeed/cmd/netspeed/cloudflarecompat"
 	"github.com/yellowman/netspeed/cmd/netspeed/output"
 	"github.com/yellowman/netspeed/internal/buildinfo"
+	"github.com/yellowman/netspeed/internal/liveprogress"
 )
 
 func main() {
@@ -108,7 +109,8 @@ func main() {
 	}
 
 	// Detect if running in interactive terminal
-	interactive := output.IsInteractive() && !jsonOutput && !csvOutput && !quiet
+	stderrInfo, stderrErr := os.Stderr.Stat()
+	interactive := stderrErr == nil && stderrInfo.Mode()&os.ModeCharDevice != 0 && output.IsInteractive() && !jsonOutput && !csvOutput && !quiet
 
 	// Disable color if requested or not interactive
 	useColor := !noColor && interactive
@@ -136,11 +138,12 @@ func main() {
 		DownloadFraming:    downloadFraming,
 		DownloadChunkBytes: downloadChunk,
 		DownloadFlush:      downloadFlush,
-		OnProgress: func(stage string, current, total int, value float64) {
-			out.Progress(stage, current, total, value)
-		},
 	}
 
+	var stopProgress func()
+	if !quiet && liveprogress.Enabled() {
+		stopProgress = cfg.StreamProgress(out.Progress)
+	}
 	// Create speed test client
 	c := client.New(cfg)
 
@@ -162,6 +165,10 @@ func main() {
 
 	// Run the speed test
 	results, err := c.Run(ctx)
+	if stopProgress != nil {
+		stopProgress()
+		out.ClearProgress()
+	}
 	if err != nil {
 		out.Error(err.Error())
 		os.Exit(1)

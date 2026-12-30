@@ -244,6 +244,12 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 			if s.clientAddress != nil {
 				client = s.clientIP(r)
 			}
+			if tracked.measurement != "" && tracked.StatusCode() == http.StatusOK {
+				s.transferLog.record(fmt.Sprintf("%s %s %d %dB %s %s %s",
+					r.Method, r.URL.Path, tracked.StatusCode(), tracked.BytesWritten(),
+					time.Since(start), client, tracked.measurement))
+				return
+			}
 			log.Printf("%s %s %d %dB %s %s",
 				r.Method,
 				r.URL.Path,
@@ -255,6 +261,16 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(tracked, r)
 	})
+}
+
+// Add the transfer details to the access record instead of making two
+// synchronous log writes, one of them while still holding a transfer slot.
+func logMeasurement(w http.ResponseWriter, format string, args ...any) {
+	if tracked, ok := w.(*responseWriter); ok {
+		tracked.measurement = fmt.Sprintf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
 }
 
 // recoveryMiddleware sends a 500 only while the response is uncommitted. Once
@@ -304,6 +320,7 @@ type responseWriter struct {
 	statusCode   int
 	bytesWritten int64
 	committed    bool
+	measurement  string
 }
 
 func newResponseWriter(w http.ResponseWriter) *responseWriter {

@@ -4,7 +4,6 @@
 #include "packet_loss.h"
 
 #include "json.h"
-#include "progress.h"
 #include "stats.h"
 #include "timing.h"
 
@@ -139,7 +138,6 @@ static void unavailable(packet_loss_result_t *result, const char *reason)
 int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *result,
                     char *error, size_t error_len)
 {
-    ns_progress("packet delivery test");
     (void)config;
     (void)error;
     (void)error_len;

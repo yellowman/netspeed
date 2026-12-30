@@ -18,7 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include "progress.h"
 
 #define META_BODY_LIMIT (1024U * 1024U)
 #define RECEIPT_BODY_LIMIT (64U * 1024U)
@@ -60,6 +59,8 @@ typedef struct {
     pthread_mutex_t mutex;
     int64_t bytes;
     int requests;
+    int64_t started_ms;
+    int64_t last_update_ms;
     char last_error[MAX_ERROR_LEN];
 } window_aggregate_t;
 
@@ -157,7 +158,6 @@ static int append_throughput(speedtest_t *test, const throughput_sample_t *sampl
 static int append_latency(speedtest_t *test, const latency_sample_t *sample)
 {
     if (test->results.latency_count >= MAX_SAMPLES) {
-    ns_progress("latency probes");
         set_error(test, "latency sample capacity exceeded");
         return ERR_MEMORY;
     }
@@ -295,7 +295,6 @@ static int measure_latency_with_session(speedtest_t *test, http_session_t *sessi
                                         latency_sample_t *sample)
 {
     if (test_expired(test)) {
-        ns_progress("latency probes");
         return ERR_TIMEOUT;
     }
     char websocket_fallback[MAX_ERROR_LEN] = {0};
@@ -397,7 +396,6 @@ static int measure_download_with_session(speedtest_t *test, http_session_t *sess
                                          throughput_sample_t *sample)
 {
     if (bytes < 0 || bytes > test->results.meta.max_transfer_bytes) {
-    ns_progress("download measurement");
         set_error(test, "download size %" PRId64 " exceeds negotiated maximum %" PRId64,
                   bytes, test->results.meta.max_transfer_bytes);
         return ERR_PROTOCOL;
@@ -464,7 +462,6 @@ static int measure_download_with_session(speedtest_t *test, http_session_t *sess
 static int parse_upload_receipt(const char *body, int64_t expected_bytes,
                                 int64_t *accepted_bytes, int64_t *duration_ns)
 {
-    ns_progress("upload measurement");
     json_value_t *root = json_parse(body ? body : "");
     if (!root) {
         return -1;
@@ -487,7 +484,6 @@ static int measure_upload_with_session(speedtest_t *test, http_session_t *sessio
                                        throughput_sample_t *sample)
 {
     if (bytes < 0 || bytes > test->results.meta.max_transfer_bytes) {
-    ns_progress("upload measurement");
         set_error(test, "upload size %" PRId64 " exceeds negotiated maximum %" PRId64,
                   bytes, test->results.meta.max_transfer_bytes);
         return ERR_PROTOCOL;
@@ -564,7 +560,6 @@ static http_session_t *reuse_session(speedtest_t *test, http_session_t *session)
 
 static void *latency_worker_main(void *opaque)
 {
-    ns_progress("latency probes");
     latency_task_t *task = opaque;
     http_session_t *session = reuse_session(task->test, &task->test->probes[task->session_index]);
     if (!session->easy) {
@@ -579,7 +574,6 @@ static void *latency_worker_main(void *opaque)
 static int run_parallel_latency(speedtest_t *test, const char *condition, int start_sequence,
                                 int count, latency_sample_t *samples, int *sample_count)
 {
-    ns_progress("latency probes");
     latency_task_t tasks[LATENCY_BATCH_SIZE];
     pthread_t threads[LATENCY_BATCH_SIZE];
     bool created[LATENCY_BATCH_SIZE];
@@ -625,7 +619,6 @@ static double quick_bandwidth_estimate(speedtest_t *test)
 int speedtest_latency(speedtest_t *test, const char *condition, int count)
 {
     if (test->config->quick) {
-    ns_progress("latency probes");
         count = LATENCY_PROBES_QUICK;
     }
     latency_sample_t samples[LATENCY_PROBES_FULL];
@@ -707,7 +700,6 @@ int speedtest_latency(speedtest_t *test, const char *condition, int count)
 
 static int run_baseline(speedtest_t *test, const char *direction)
 {
-    ns_progress("calibration transfer");
     const int64_t sizes[] = {BASELINE_SMALL_BYTES, BASELINE_LARGE_BYTES};
     const char *names[] = {"100kB", "1MB"};
     if (test->results.meta.max_transfer_bytes < BASELINE_LARGE_BYTES) {
@@ -736,7 +728,11 @@ static int run_baseline(speedtest_t *test, const char *direction)
             valid[valid_count++] = sample;
             completed++;
             if (test->on_progress) {
-                test->on_progress(direction, completed, total, sample.mbps);
+                const char *stage = direction;
+                if (test->live_windows) {
+                    stage = !strcmp(direction, "download") ? "download baseline" : "upload baseline";
+                }
+                test->on_progress(stage, completed, total, sample.mbps);
             }
         }
         if (valid_count < required_successful_runs(BASELINE_RUNS)) {
@@ -756,7 +752,6 @@ static int run_baseline(speedtest_t *test, const char *direction)
 
 static double median_baseline_speed(const speedtest_t *test, const char *direction)
 {
-    ns_progress("calibration transfer");
     double values[BASELINE_RUNS];
     size_t count = 0;
     for (int index = 0; index < test->results.throughput_count; index++) {
@@ -773,7 +768,6 @@ static window_plan_t select_window_plan(double estimated_mbps, int64_t max_bytes
                                         int max_concurrency, bool quick)
 {
     if (estimated_mbps <= 0 || !isfinite(estimated_mbps)) {
-    ns_progress("sustained measurement window");
         estimated_mbps = 10;
     }
     int concurrency = 1;
@@ -878,11 +872,25 @@ static bool wait_for_load(load_activity_t *activity, window_control_t *control,
     return running;
 }
 
-static void aggregate_success(window_aggregate_t *aggregate, int64_t bytes)
+static void aggregate_success(window_worker_t *worker, int64_t bytes)
 {
+    window_aggregate_t *aggregate = worker->aggregate;
     pthread_mutex_lock(&aggregate->mutex);
     aggregate->bytes += bytes;
     aggregate->requests++;
+    if (worker->test->live_windows) {
+        int64_t elapsed = timing_monotonic_ms() - aggregate->started_ms;
+        if (elapsed - aggregate->last_update_ms >= 100) {
+            aggregate->last_update_ms = elapsed;
+            int width = worker->plan.window_duration_ms;
+            int current = worker->window_index * width +
+                          (elapsed < width ? (int)elapsed : width - 1);
+            /* Queue only verified transfers. The final sample includes drain. */
+            worker->test->on_progress(worker->direction, current,
+                                      worker->plan.windows * width,
+                                      aggregate->bytes * 0.008 / elapsed);
+        }
+    }
     pthread_mutex_unlock(&aggregate->mutex);
 }
 
@@ -895,7 +903,6 @@ static void aggregate_failure(window_aggregate_t *aggregate, const char *error)
 
 static void *window_worker_main(void *opaque)
 {
-    ns_progress("sustained measurement window");
     window_worker_t *worker = opaque;
     pthread_mutex_lock(&worker->control->mutex);
     while (!worker->control->started) {
@@ -909,14 +916,15 @@ static void *window_worker_main(void *opaque)
         return NULL;
     }
     http_activity_t activity = {.begin = load_begin, .end = load_end, .opaque = worker->activity};
+    char profile[24];
+    snprintf(profile, sizeof(profile), "window-%d", worker->window_index + 1);
+    bool download = strcmp(worker->direction, "download") == 0;
     int request_index = 0;
     while (!atomic_load(&worker->control->stop) && !worker->test->aborted &&
            timing_before_deadline(&worker->test->deadline)) {
-        char profile[24];
-        snprintf(profile, sizeof(profile), "window-%d", worker->window_index + 1);
         int run = worker->worker_index * 1000000 + request_index++;
         throughput_sample_t sample;
-        int error = strcmp(worker->direction, "download") == 0
+        int error = download
                         ? measure_download_with_session(worker->test, session, profile,
                                                         worker->plan.chunk_bytes, run,
                                                         &activity, &sample)
@@ -924,7 +932,7 @@ static void *window_worker_main(void *opaque)
                                                       worker->plan.chunk_bytes, run,
                                                       &activity, &sample);
         if (error == ERR_OK) {
-            aggregate_success(worker->aggregate, sample.size_bytes);
+            aggregate_success(worker, sample.size_bytes);
         } else {
             char worker_error[MAX_ERROR_LEN] = {0};
             copy_error(worker->test, worker_error, sizeof(worker_error));
@@ -1025,7 +1033,6 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
                       throughput_sample_t *window_sample,
                       latency_sample_t *loaded_samples, int *loaded_count)
 {
-    ns_progress("sustained measurement window");
     load_activity_t activity;
     load_activity_init(&activity);
     window_control_t control;
@@ -1079,6 +1086,7 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
                       window_start.tv_nsec / 1000000 + plan.window_duration_ms;
     int64_t deadline = (int64_t)test->deadline.tv_sec * 1000 +
                        test->deadline.tv_nsec / 1000000;
+    aggregate.started_ms = stop_at - plan.window_duration_ms;
     control.stop_at = stop_at < deadline ? stop_at : deadline;
     pthread_mutex_lock(&control.mutex);
     control.started = true;
@@ -1195,7 +1203,8 @@ static int run_direction(speedtest_t *test, const char *direction)
             }
         }
         if (test->on_progress) {
-            test->on_progress(direction, window + 1, plan.windows, sample.mbps);
+            int unit = test->live_windows ? plan.window_duration_ms : 1;
+            test->on_progress(direction, (window + 1) * unit, plan.windows * unit, sample.mbps);
         }
     }
     return ERR_OK;
@@ -1203,13 +1212,11 @@ static int run_direction(speedtest_t *test, const char *direction)
 
 int speedtest_download(speedtest_t *test)
 {
-    ns_progress("download measurement");
     return run_direction(test, "download");
 }
 
 int speedtest_upload(speedtest_t *test)
 {
-    ns_progress("upload measurement");
     return run_direction(test, "upload");
 }
 
@@ -1285,6 +1292,7 @@ int speedtest_packet_loss(speedtest_t *test)
         .wake = &test->wake,
     };
     char error[MAX_ERROR_LEN] = {0};
+    if (test->live_windows) test->on_progress("packet path", 0, 1, 0);
     int result = packet_loss_run(&config, &test->results.packet_loss, error, sizeof(error));
     if (result != ERR_OK) {
         memset(&test->results.packet_loss, 0, sizeof(test->results.packet_loss));
@@ -1377,6 +1385,7 @@ int speedtest_run(speedtest_t *test)
     timing_format_rfc3339_ms(results->start_time, results->start_time_rfc3339,
                              sizeof(results->start_time_rfc3339));
 
+    if (test->live_windows) test->on_progress("metadata", 0, 1, 0);
     int error = speedtest_fetch_meta(test);
     if (error != ERR_OK) {
         return error;
