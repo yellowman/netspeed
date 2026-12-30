@@ -1872,7 +1872,7 @@ static void *load_worker(void *opaque)
                 double elapsed = fmin(now, state->until) - state->started;
                 ns_progress_update(state->upload ? "upload" : "download",
                                    (int)(elapsed * 1000), (int)round((state->until - state->started) * 1000),
-                                   state->completed * 8.0 / elapsed / 1e6);
+                                   ns_live_mbps(NULL, 0, elapsed * 1000, state->completed));
             }
         }
         if (dpush(&state->samples, mbps) != 0) {

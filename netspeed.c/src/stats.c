@@ -228,16 +228,20 @@ double stats_unloaded_p90(const results_t *results)
     return stats_percentile(values, count, 90);
 }
 
+double stats_throughput_p90(const results_t *results, const char *direction)
+{
+    double values[MAX_SAMPLES];
+    size_t count = collect_throughput(results, direction, values, MAX_SAMPLES);
+    return stats_percentile(values, count, 90);
+}
+
 void calculate_summary(results_t *results)
 {
     memset(&results->summary, 0, sizeof(results->summary));
-    double download[MAX_SAMPLES], upload[MAX_SAMPLES];
     double unloaded[MAX_SAMPLES];
     double download_loaded_raw[MAX_SAMPLES], download_loaded[MAX_SAMPLES];
     double upload_loaded_raw[MAX_SAMPLES], upload_loaded[MAX_SAMPLES];
 
-    size_t download_count = collect_throughput(results, "download", download, MAX_SAMPLES);
-    size_t upload_count = collect_throughput(results, "upload", upload, MAX_SAMPLES);
     size_t download_loaded_raw_count = collect_latency(results, "download", true, download_loaded_raw, MAX_SAMPLES);
     size_t upload_loaded_raw_count = collect_latency(results, "upload", true, upload_loaded_raw, MAX_SAMPLES);
     size_t unloaded_count = unloaded_latency(results, unloaded, MAX_SAMPLES);
@@ -246,8 +250,8 @@ void calculate_summary(results_t *results)
     size_t upload_loaded_count = stats_filter_iqr(upload_loaded_raw, upload_loaded_raw_count,
                                                   upload_loaded, MAX_SAMPLES);
 
-    results->summary.download_mbps = stats_percentile(download, download_count, 90);
-    results->summary.upload_mbps = stats_percentile(upload, upload_count, 90);
+    results->summary.download_mbps = stats_throughput_p90(results, "download");
+    results->summary.upload_mbps = stats_throughput_p90(results, "upload");
     results->summary.latency_unloaded_ms = stats_percentile(unloaded, unloaded_count, 50);
     results->summary.latency_download_ms = stats_percentile(download_loaded, download_loaded_count, 90);
     results->summary.latency_upload_ms = stats_percentile(upload_loaded, upload_loaded_count, 90);

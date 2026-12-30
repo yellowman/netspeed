@@ -1,6 +1,7 @@
 #include "json.h"
 #include "measurement_transport.h"
 #include "packet_loss.h"
+#include "progress.h"
 #include "speedtest.h"
 #include "stats.h"
 #include "types.h"
@@ -23,6 +24,27 @@ static int failures;
 static int close_enough(double actual, double expected, double tolerance)
 {
     return fabs(actual - expected) <= tolerance;
+}
+
+static void test_live_throughput(void)
+{
+    const throughput_sample_t windows[] = {
+        {.size_bytes = 150000000, .duration_ms = 1500}, /* 800 Mbps */
+        {.size_bytes = 80000000, .duration_ms = 1600},  /* 400 Mbps */
+    };
+    CHECK(ns_live_mbps(NULL, 0, 999, 100000000) == 0, "hold first second");
+    CHECK(close_enough(ns_live_mbps(NULL, 0, 1000, 100000000), 800, 1e-6),
+          "first full second");
+    CHECK(close_enough(ns_live_mbps(windows, 1, 100, 5000000), 775, 1e-6),
+          "keep history across a short initial burst");
+    CHECK(close_enough(ns_live_mbps(windows, 1, 1000, 50000000), 600, 1e-6),
+          "weight only one second from the preceding window");
+    CHECK(close_enough(ns_live_mbps(windows, 2, 0, 0), 480, 1e-6),
+          "use actual duration through drain");
+    CHECK(close_enough(ns_live_mbps(windows, 2, 200, 10000000), 440, 1e-6),
+          "prorate oldest of three windows");
+    CHECK(close_enough(ns_live_mbps(windows, 2, 2500, 125000000), 400, 1e-6),
+          "long drain excludes all previous windows");
 }
 
 static void test_packet_frame(void)
@@ -483,6 +505,7 @@ static void test_event_wakeup(void)
 
 int main(void)
 {
+    test_live_throughput();
     test_event_wakeup();
     test_packet_frame();
     test_statistics();

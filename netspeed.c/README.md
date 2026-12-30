@@ -55,7 +55,11 @@ appears at the end. If a run fails, completed rows stay visible and the
 process exits with a nonzero status.
 
 In text mode a terminal on stderr shows a rotating ASCII spinner and the
-current stage. Use `--no-spinner` to disable it while keeping live rows.
+current stage. After one second of sustained transfer it shows the rate
+over up to two seconds of active windows. Loaded RTT probes leave that
+rate visible. Short tests such as the 900 ms Cloudflare quick window can
+finish before the first preview. The report always retains the measured
+rates. Use `--no-spinner` to disable the spinner while keeping live rows.
 Redirecting stderr, `--json`, `--csv` and `--quiet` also disable the spinner.
 Use `-v` for individual probes and transfers. `NETSPEED_PROGRESS=1` enables
 progress separately on stderr and `NETSPEED_PROGRESS=0` suppresses it.

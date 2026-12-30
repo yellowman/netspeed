@@ -744,7 +744,20 @@ Set `NETSPEED_BROWSER=/usr/local/bin/chrome` if Chromium is not found automatica
 
 ## Measurement performance
 
-The browser warms each available HTTP connection with up to 32 KB, bounded by 100 KB per direction. Calibration sizes, sustained windows and the loaded-probe quorum are unchanged. During a window, native clients show a running rate from completed, verified transfers at most ten times per second. The final sample includes drain time. Slow terminals can skip intermediate updates without blocking the network workers.
+The browser warms each available HTTP connection with up to 32 KB, bounded by 100 KB per direction.
+
+The live speed on all three web pages and the Go and C terminals starts after
+one second of sustained transfer. The preview combines bytes and elapsed
+time from the current window with enough of the preceding windows to cover
+two seconds when available. It weights the oldest window by the fraction
+used. Download and upload have separate histories. Calibration, pauses and
+time between windows do not enter the preview.
+
+The native clients count completed, verified transfers and update at most
+ten times per second during a window. Slow terminals can skip intermediate
+updates without blocking the network workers. The final speed still uses
+the 90th percentile of the verified NetSpeed windows, including drain time.
+The charts, detailed report and JSON retain the individual measurements.
 
 With `-log` enabled, on successful downloads, uploads and HTTP probes, `netspeedd` appends the measurement details to the access record. One writer handles up to 256 queued records (1 MB total). Overflow and oversized records use synchronous logging. Error logging is unchanged.
 

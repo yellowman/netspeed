@@ -3,6 +3,10 @@
 
 #include "output.h"
 
+/* Previous windows belong to the current direction, oldest first. */
+double ns_live_mbps(const throughput_sample_t *previous, int count,
+                    double elapsed_ms, uint64_t bytes);
+
 /* One writer per CLI invocation. Stop after all producers have joined. */
 bool ns_progress_start(output_t *output, const char *stage);
 void ns_progress_pause(void);

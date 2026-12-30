@@ -339,6 +339,44 @@ test('shared-result state survives switching among all presentation variants', a
 });
 
 for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
+    test(`${path} keeps live speeds separate from raw calibration and window samples`, async ({ page }) => {
+        await page.route('https://unpkg.com/**', route => route.abort());
+        await page.goto(path);
+        const readings = await page.evaluate(async () => {
+            const app = window.NetspeedApp;
+            const seen = [];
+            let callbacks;
+            app.SpeedTest.setCallbacks = handlers => { callbacks = handlers; };
+            app.SpeedTest.start = async () => {
+                for (const direction of ['download', 'upload']) {
+                    const record = () => seen.push([
+                        document.getElementById(direction + 'Speed').textContent,
+                        document.getElementById(direction + 'Unit').textContent
+                    ]);
+                    const transfer = direction === 'download' ? callbacks.onDownloadProgress : callbacks.onUploadProgress;
+                    callbacks.onProgress(direction, 0);
+                    transfer('100kB', 1, 3, { direction, sampleKind: 'baseline', durationMs: 1, mbps: 800 }, 1, 6, 3);
+                    callbacks.onWindowProgress(direction, null, 0.5, 3);
+                    record();
+                    callbacks.onWindowProgress(direction, 995, 1, 3);
+                    transfer('window-1', 1, 1, { direction, sampleKind: 'window', durationMs: 1550, mbps: 1025 }, 1, 3);
+                    record();
+                    callbacks.onWindowProgress(direction, 1005, 1.1, 3);
+                    record();
+                    callbacks.onWindowProgress(direction, 1070, 1.2, 3);
+                    callbacks.onWindowProgress(direction, 990, 1.3, 3);
+                    record();
+                    callbacks.onWindowProgress(direction, 990, 3, 3);
+                    record();
+                }
+            };
+            await app.startTest();
+            return seen;
+        });
+        const expected = [['-', 'Mbps'], ['995.0', 'Mbps'], ['1005.0', 'Mbps'], ['0.99', 'Gbps'], ['990.0', 'Mbps']];
+        expect(readings).toEqual([...expected, ...expected]);
+    });
+
     test(`${path} reports short echoes beside the affected RTT and keeps TURN as the packet path`, async ({ page }) => {
         await page.route('https://unpkg.com/**', route => route.abort());
         await page.goto(path);

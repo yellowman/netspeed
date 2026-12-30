@@ -892,18 +892,22 @@ func (c *Client) runSustainedWindows(ctx context.Context, direction string, plan
 	var loaded []LatencySample
 	for windowIndex := 0; windowIndex < plan.Windows; windowIndex++ {
 		withLoadedLatency := windowIndex == plan.LoadedWindow
-		sample, probes, err := c.runThroughputWindow(ctx, direction, plan, windowIndex, withLoadedLatency)
+		sample, probes, err := c.runThroughputWindow(ctx, direction, plan, windows, withLoadedLatency)
 		if err != nil {
 			return windows, loaded, err
 		}
 		windows = append(windows, sample)
 		loaded = append(loaded, probes...)
 		if c.cfg.OnProgress != nil {
-			unit := 1
+			unit, rate := 1, sample.Mbps
 			if c.cfg.liveWindows {
 				unit = max(1, int(plan.WindowDuration.Milliseconds()))
+				rate = liveMbps(windows, 0, 0)
+				if len(windows) == plan.Windows {
+					rate = measurement.Percentile(throughputValues(windows, direction), 90)
+				}
 			}
-			c.cfg.OnProgress(direction, (windowIndex+1)*unit, plan.Windows*unit, sample.Mbps)
+			c.cfg.OnProgress(direction, (windowIndex+1)*unit, plan.Windows*unit, rate)
 		}
 	}
 	return windows, loaded, nil
@@ -949,9 +953,10 @@ func (c *Client) runThroughputWindow(
 	ctx context.Context,
 	direction string,
 	plan windowPlan,
-	windowIndex int,
+	previous []ThroughputSample,
 	withLoadedLatency bool,
 ) (ThroughputSample, []LatencySample, error) {
+	windowIndex := len(previous)
 	activity := &loadActivity{}
 	aggregate := &windowAggregate{}
 	profileName := fmt.Sprintf("window-%d", windowIndex+1)
@@ -961,7 +966,7 @@ func (c *Client) runThroughputWindow(
 		width := max(1, int(plan.WindowDuration.Milliseconds()))
 		aggregate.preview = func(elapsed time.Duration, n int64) {
 			current := windowIndex*width + min(int(elapsed.Milliseconds()), width-1)
-			c.cfg.OnProgress(direction, current, plan.Windows*width, float64(n)*8/elapsed.Seconds()/1e6)
+			c.cfg.OnProgress(direction, current, plan.Windows*width, liveMbps(previous, elapsed, n))
 		}
 	}
 	startGate := make(chan struct{})

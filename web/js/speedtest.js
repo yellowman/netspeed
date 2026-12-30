@@ -2000,9 +2000,24 @@ const SpeedTest = (function() {
         return samples;
     }
 
+    // The current counter already covers the whole open window. Fill up
+    // to two seconds with the most recent completed windows, prorating
+    // the oldest by duration. Never re-average overlapping previews.
+    function liveMbps(previous, elapsedMs, bytes) {
+        let ms = elapsedMs;
+        let total = bytes;
+        for (let i = previous.length - 1; i >= 0 && ms < 2000; i--) {
+            const sample = previous[i];
+            const take = Math.min(sample.durationMs, 2000 - ms);
+            total += sample.sizeBytes * take / sample.durationMs;
+            ms += take;
+        }
+        return ms >= 1000 ? total * 0.008 / ms : null;
+    }
+
     // Previews never enter the measurement ledger. Schedule a paint only
     // when bytes arrive, and coalesce the work from all concurrent flows.
-    function windowPreview(direction, plan, index, start, render) {
+    function windowPreview(direction, plan, index, start, render, previous) {
         let bytes = 0;
         let frame = null;
         let last = start;
@@ -2015,7 +2030,7 @@ const SpeedTest = (function() {
                     last = performance.now();
                     const elapsed = last - start;
                     const fraction = Math.min(1, elapsed / plan.windowDurationMs);
-                    render(direction, bytes * 8 / elapsed / 1000, index + fraction, plan.windows);
+                    render(direction, liveMbps(previous, elapsed, bytes), index + fraction, plan.windows);
                 });
             },
             close() {
@@ -2024,7 +2039,7 @@ const SpeedTest = (function() {
         };
     }
 
-    async function runThroughputWindow(direction, plan, windowIndex, withLoadedLatency) {
+    async function runThroughputWindow(direction, plan, windowIndex, withLoadedLatency, previous = []) {
         const activity = createLoadActivity();
         let stopRequested = false;
         let bytesTransferred = 0;
@@ -2070,7 +2085,7 @@ const SpeedTest = (function() {
         const windowStart = performance.now();
         const deadline = windowStart + plan.windowDurationMs;
         const preview = callbacks.onWindowProgress && typeof requestAnimationFrame === 'function'
-            ? windowPreview(direction, plan, windowIndex, windowStart, callbacks.onWindowProgress)
+            ? windowPreview(direction, plan, windowIndex, windowStart, callbacks.onWindowProgress, previous)
             : null;
         activity.noteBytes = count => {
             activity.progress();
@@ -2150,12 +2165,23 @@ const SpeedTest = (function() {
                 direction,
                 plan,
                 windowIndex,
-                windowIndex === plan.loadedWindow
+                windowIndex === plan.loadedWindow,
+                windowSamples
             );
             windowSamples.push(measurement.sample);
             loadedSamples.push(...measurement.probes);
             results.throughputSamples.push(measurement.sample);
             results.latencySamples.push(...measurement.probes);
+
+            // Keep the same display history through the drain and across
+            // pauses. Settle on the final p90 before the packet stage.
+            if (callbacks.onWindowProgress) {
+                const completed = windowIndex + 1;
+                const rate = completed === plan.windows
+                    ? percentile(throughputValues(windowSamples, direction), 90)
+                    : liveMbps(windowSamples, 0, 0);
+                callbacks.onWindowProgress(direction, rate, completed, plan.windows);
+            }
 
             const callback = direction === 'download' ? callbacks.onDownloadProgress : callbacks.onUploadProgress;
             if (callback) callback(
@@ -3632,6 +3658,7 @@ const SpeedTest = (function() {
             connectionReuseEvidence,
             selectWindowPlan,
             createLoadActivity,
+            liveMbps,
             windowPreview,
             createStreamingUploadBody,
             runLoadedLatencyProbes,

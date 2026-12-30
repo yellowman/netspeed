@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -48,4 +49,29 @@ func TestWindowPreviewCountsOnlyVerifiedCompletions(t *testing.T) {
 			t.Fatal(n, requests)
 		}
 	})
+}
+
+func TestLiveThroughput(t *testing.T) {
+	windows := []ThroughputSample{
+		{SizeBytes: 150_000_000, Duration: 1500 * time.Millisecond}, // 800 Mbps
+		{SizeBytes: 80_000_000, Duration: 1600 * time.Millisecond},  // 400 Mbps
+	}
+	for _, tc := range []struct {
+		count     int
+		ms, bytes int64
+		want      float64
+	}{
+		{0, 999, 100_000_000, 0},
+		{0, 1000, 100_000_000, 800},
+		{1, 100, 5_000_000, 775},
+		{1, 1000, 50_000_000, 600},
+		{2, 0, 0, 480},
+		{2, 200, 10_000_000, 440},
+		{2, 2500, 125_000_000, 400},
+	} {
+		got := liveMbps(windows[:tc.count], time.Duration(tc.ms)*time.Millisecond, tc.bytes)
+		if math.Abs(got-tc.want) > 1e-6 || math.IsNaN(got) {
+			t.Errorf("after %d windows at %dms: got %f Mbps, want %f", tc.count, tc.ms, got, tc.want)
+		}
+	}
 }

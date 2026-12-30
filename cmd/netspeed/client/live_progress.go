@@ -1,6 +1,27 @@
 package client
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
+
+// liveMbps uses active transfer time, excluding pauses between windows.
+// Count the current cumulative bytes once and prorate the oldest window
+// needed to cover two seconds. A zero signals progress without a rate.
+func liveMbps(previous []ThroughputSample, elapsed time.Duration, bytes int64) float64 {
+	const horizon = 2 * time.Second
+	total := float64(bytes)
+	for i := len(previous) - 1; i >= 0 && elapsed < horizon; i-- {
+		sample := &previous[i]
+		take := min(sample.Duration, horizon-elapsed)
+		total += float64(sample.SizeBytes) * float64(take) / float64(sample.Duration)
+		elapsed += take
+	}
+	if elapsed < time.Second {
+		return 0
+	}
+	return total * 8 / elapsed.Seconds() / 1e6
+}
 
 type reading struct {
 	stage          string

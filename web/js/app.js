@@ -356,7 +356,7 @@
             onUploadProgress: handleUploadProgress,
             onWindowProgress(direction, mbps, completed, windows) {
                 if (!state.isRunning || state.currentStage !== direction) return;
-                updateHeroValue(direction, mbps);
+                if (mbps !== null) updateHeroValue(direction, mbps, completed < windows);
                 if (elements.progressFill) {
                     setProgressFraction((1 + completed) / (1 + windows));
                 }
@@ -682,10 +682,6 @@
         state.downloadSamples.push(sample);
         recordTransferEvent(sample);
 
-        // Update hero value with latest reading
-        const avgSpeed = sample.sampleKind === 'window' ? sample.mbps : calculateAverageSpeed(state.downloadSamples);
-        updateHeroValue('download', avgSpeed);
-
         // Update sparkline
         updateDownloadSparkline();
 
@@ -702,10 +698,6 @@
     function handleUploadProgress(profile, run, totalRuns, sample, totalComplete, totalExpected, baselineWindows) {
         state.uploadSamples.push(sample);
         recordTransferEvent(sample);
-
-        // Update hero value with latest reading
-        const avgSpeed = sample.sampleKind === 'window' ? sample.mbps : calculateAverageSpeed(state.uploadSamples);
-        updateHeroValue('upload', avgSpeed);
 
         // Update sparkline
         updateUploadSparkline();
@@ -1061,16 +1053,18 @@
     /**
      * Update hero value with proper formatting
      */
-    function updateHeroValue(type, value) {
+    function updateHeroValue(type, value, live = false) {
         const valueEl = elements[`${type}Value`];
         const unitEl = elements[`${type}Unit`];
 
         if (!valueEl) return;
 
+        // Avoid flipping units back and forth on a near-gigabit link.
+        const gigabitThreshold = live ? (unitEl?.textContent === 'Gbps' ? 950 : 1050) : 1000;
         if (!Number.isFinite(value)) {
             setReading(valueEl, 'Not measured');
             if (unitEl && unitEl.textContent !== '') unitEl.textContent = '';
-        } else if (value >= 1000) {
+        } else if (value >= gigabitThreshold) {
             setReading(valueEl, (value / 1000).toFixed(2));
             if (unitEl && unitEl.textContent !== 'Gbps') unitEl.textContent = 'Gbps';
         } else {
@@ -1498,17 +1492,13 @@
 
         if (elements.progressStatus) {
             const directionLabel = direction === 'download' ? 'download' : 'upload';
-            elements.progressStatus.textContent = `Testing ${directionLabel}... (${current}/${total})`;
+            if (baselineWindows) {
+                elements.progressStatus.textContent = current < total
+                    ? `Calibrating ${directionLabel}... (${current}/${total})` : `Testing ${directionLabel}...`;
+            } else {
+                elements.progressStatus.textContent = `Testing ${directionLabel}... (${current}/${total})`;
+            }
         }
-    }
-
-    /**
-     * Calculate average speed from samples
-     */
-    function calculateAverageSpeed(samples) {
-        if (samples.length === 0) return 0;
-        const speeds = samples.map(s => s.mbps);
-        return speeds.reduce((a, b) => a + b, 0) / speeds.length;
     }
 
     /**

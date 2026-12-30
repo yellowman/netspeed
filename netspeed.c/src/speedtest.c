@@ -6,6 +6,7 @@
 #include "json.h"
 #include "measurement_transport.h"
 #include "packet_loss.h"
+#include "progress.h"
 #include "stats.h"
 #include "timing.h"
 
@@ -57,6 +58,7 @@ typedef struct {
     int requests;
     int64_t started_ms;
     int64_t last_update_ms;
+    const throughput_sample_t *previous;
     char last_error[MAX_ERROR_LEN];
 } window_aggregate_t;
 
@@ -750,7 +752,7 @@ static int run_baseline(speedtest_t *test, const char *direction)
                 if (test->live_windows) {
                     stage = !strcmp(direction, "download") ? "download baseline" : "upload baseline";
                 }
-                test->on_progress(stage, completed, total, sample.mbps);
+                test->on_progress(stage, completed, total, test->live_windows ? 0 : sample.mbps);
             }
         }
         if (valid_count < required_successful_runs(BASELINE_RUNS)) {
@@ -959,9 +961,10 @@ static void aggregate_success(window_worker_t *worker, int64_t bytes)
             int current = worker->window_index * width +
                           (elapsed < width ? (int)elapsed : width - 1);
             /* Queue only verified transfers. The final sample includes drain. */
+            double rate = ns_live_mbps(aggregate->previous, worker->window_index,
+                                       elapsed, aggregate->bytes);
             worker->test->on_progress(worker->direction, current,
-                                      worker->plan.windows * width,
-                                      aggregate->bytes * 0.008 / elapsed);
+                                      worker->plan.windows * width, rate);
         }
     }
     pthread_mutex_unlock(&aggregate->mutex);
@@ -1078,8 +1081,8 @@ static void *loaded_probe_main(void *opaque)
 }
 
 static int run_window(speedtest_t *test, const char *direction, window_plan_t plan,
-                      int window_index, bool with_loaded_latency,
-                      throughput_sample_t *window_sample,
+                      const throughput_sample_t *previous, int window_index,
+                      bool with_loaded_latency, throughput_sample_t *window_sample,
                       latency_sample_t *loaded_samples, int *loaded_count)
 {
     load_activity_t activity;
@@ -1091,6 +1094,7 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
     atomic_init(&control.stop, false);
     window_aggregate_t aggregate;
     memset(&aggregate, 0, sizeof(aggregate));
+    aggregate.previous = previous;
     pthread_mutex_init(&aggregate.mutex, NULL);
 
     pthread_t workers[MAX_WINDOW_WORKERS];
@@ -1238,11 +1242,13 @@ static int run_direction(speedtest_t *test, const char *direction)
     window_plan_t plan = speedtest_window_plan(median_baseline_speed(test, direction),
         stats_unloaded_p90(&test->results), meta->max_transfer_bytes,
         meta->max_concurrent_transfers_per_client, test->config->quick);
+    /* The results array is fixed and each window joins before append. */
+    const throughput_sample_t *windows = &test->results.throughput_samples[test->results.throughput_count];
     for (int window = 0; window < plan.windows; window++) {
         throughput_sample_t sample;
         latency_sample_t loaded[LOADED_PROBES_FULL];
         int loaded_count = 0;
-        error = run_window(test, direction, plan, window, window == plan.loaded_window,
+        error = run_window(test, direction, plan, windows, window, window == plan.loaded_window,
                            &sample, loaded, &loaded_count);
         if (error != ERR_OK) {
             return error;
@@ -1257,7 +1263,13 @@ static int run_direction(speedtest_t *test, const char *direction)
         }
         if (test->on_progress) {
             int unit = test->live_windows ? plan.window_duration_ms : 1;
-            test->on_progress(direction, (window + 1) * unit, plan.windows * unit, sample.mbps);
+            double rate = sample.mbps;
+            if (test->live_windows) {
+                rate = window + 1 == plan.windows
+                    ? stats_throughput_p90(&test->results, direction)
+                    : ns_live_mbps(windows, window + 1, 0, 0);
+            }
+            test->on_progress(direction, (window + 1) * unit, plan.windows * unit, rate);
         }
         report_stage(test, REPORT_WINDOW);
     }

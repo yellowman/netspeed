@@ -167,7 +167,7 @@ func TestRunThroughputWindowUsesBoundedRepeatedRequests(t *testing.T) {
 		ChunkBytes: chunkBytes, Concurrency: 3, WindowDuration: 80 * time.Millisecond,
 		Windows: 1, LoadedWindow: -1,
 	}
-	sample, probes, err := c.runThroughputWindow(context.Background(), "download", plan, 0, false)
+	sample, probes, err := c.runThroughputWindow(context.Background(), "download", plan, nil, false)
 	if err != nil {
 		t.Fatalf("runThroughputWindow: %v", err)
 	}

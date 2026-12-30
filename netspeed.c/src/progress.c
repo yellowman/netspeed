@@ -2,6 +2,7 @@
 #include "progress.h"
 #include "timing.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,8 +23,24 @@ typedef struct {
 static pthread_t writer;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
-static reading_t latest;
+static reading_t latest, spinner;
 static bool active, spin, lines, pending, paused, idle, stopping;
+
+/* Each preview already contains the entire current window. Fill up to
+ * two seconds with completed windows, prorating the oldest by duration.
+ * A zero keeps the progress count visible while the first second fills. */
+double ns_live_mbps(const throughput_sample_t *previous, int count,
+                    double elapsed_ms, uint64_t bytes)
+{
+    double total = (double)bytes;
+    while (count > 0 && elapsed_ms < 2000) {
+        const throughput_sample_t *sample = &previous[--count];
+        double take = fmin(sample->duration_ms, 2000 - elapsed_ms);
+        total += sample->size_bytes * take / sample->duration_ms;
+        elapsed_ms += take;
+    }
+    return elapsed_ms >= 1000 ? total * 0.008 / elapsed_ms : 0;
+}
 
 static void frame(const reading_t *r, unsigned index)
 {
@@ -57,14 +74,14 @@ static void *progress_writer(void *opaque)
             continue;
         }
 
-        reading_t r = latest;
+        reading_t r = latest, display = spinner;
         bool log = pending;
         bool draw = spin && !paused && !stopping;
         pending = false;
         pthread_mutex_unlock(&mutex);
         if (visible && (log || !draw)) fprintf(stderr, "\r%38s\r", "");
         if (log) output_progress(output, r.stage, r.current, r.total, r.value);
-        if (draw) frame(&r, (unsigned)(timing_monotonic_ms() / 100));
+        if (draw) frame(&display, (unsigned)(timing_monotonic_ms() / 100));
         fflush(stderr);
         visible = draw;
 
@@ -89,7 +106,7 @@ bool ns_progress_start(output_t *output, const char *stage)
     spin = output->text_mode && !output->no_spinner && isatty(STDERR_FILENO);
     lines = forced || output->verbose;
     if (!spin && !lines) return false;
-    latest = (reading_t){.stage = stage};
+    spinner = (reading_t){.stage = stage};
     pending = paused = idle = stopping = false;
     active = pthread_create(&writer, NULL, progress_writer, output) == 0;
     return active;
@@ -102,6 +119,11 @@ void ns_progress_update(const char *stage, int current, int total, double value)
     pthread_mutex_lock(&mutex);
     /* Stage names in the CLI are string literals. */
     latest = (reading_t){stage, current, total, value};
+    /* Loaded probes run alongside the transfers. Keep those RTTs in
+     * detailed output without replacing the rate on the spinner. */
+    if (strcmp(stage, "loaded-latency") && strcmp(stage, "download latency") &&
+        strcmp(stage, "upload latency"))
+        spinner = latest;
     if (lines) {
         pending = true;
         pthread_cond_signal(&wake);
@@ -126,7 +148,7 @@ void ns_progress_resume(const char *stage)
     fflush(stdout);
     if (!active) return;
     pthread_mutex_lock(&mutex);
-    latest = (reading_t){.stage = stage};
+    if (strcmp(spinner.stage, stage)) spinner = (reading_t){.stage = stage};
     paused = false;
     pthread_cond_signal(&wake);
     pthread_mutex_unlock(&mutex);

@@ -252,6 +252,18 @@ async function testTwoValidProbesAndAGapCannotPass() {
     }
 }
 
+function testLiveThroughput() {
+    const first = { sizeBytes: 150_000_000, durationMs: 1500 }; // 800 Mbps
+    const second = { sizeBytes: 80_000_000, durationMs: 1600 }; // 400 Mbps
+    assert.equal(hooks.liveMbps([], 999, 100_000_000), null);
+    closeEnough(hooks.liveMbps([], 1000, 100_000_000), 800);
+    closeEnough(hooks.liveMbps([first], 100, 5_000_000), 775);
+    closeEnough(hooks.liveMbps([first], 1000, 50_000_000), 600);
+    closeEnough(hooks.liveMbps([first, second], 0, 0), 480);
+    closeEnough(hooks.liveMbps([first, second], 200, 10_000_000), 440);
+    closeEnough(hooks.liveMbps([first, second], 2500, 125_000_000), 400);
+}
+
 function testWindowPreviewCoalescesAndCancels() {
     const frames = new Map();
     const rendered = [];
@@ -262,7 +274,7 @@ function testWindowPreviewCoalescesAndCancels() {
         global.cancelAnimationFrame = handle => frames.delete(handle);
         const plan = { windowDurationMs: 1500, windows: 3 };
         const preview = hooks.windowPreview('download', plan, 1, performance.now() - 150,
-            (...args) => rendered.push(args));
+            (...args) => rendered.push(args), [{ sizeBytes: 150_000_000, durationMs: 1500 }]);
         preview.add(100000);
         preview.add(200000);
         assert.equal(rendered.length, 0);
@@ -274,9 +286,10 @@ function testWindowPreviewCoalescesAndCancels() {
         assert.equal(direction, 'download');
         assert.equal(total, 3);
         assert.ok(progress > 1 && progress < 2);
-        closeEnough(rate * (progress - 1) * plan.windowDurationMs * 1000 / 8, 300000, 0.01);
+        const elapsed = (progress - 1) * plan.windowDurationMs;
+        closeEnough(rate * (elapsed + 1500) / 0.008, 150_300_000, 0.01);
         const next = hooks.windowPreview('upload', plan, 0, performance.now() - 150,
-            () => assert.fail('stale paint'));
+            () => assert.fail('stale paint'), []);
         next.add(1000);
         assert.equal(frames.size, 1);
         next.close();
@@ -534,6 +547,7 @@ async function main() {
     await testLoadedProbeAcceptsQuorumWhenWindowStops();
     await testTwoValidProbesAndAGapCannotPass();
     await testWindowRepeatsOnlyBoundedRequests();
+    testLiveThroughput();
     testWindowPreviewCoalescesAndCancels();
     await testFixedUploadBodyIsShared();
     await testPacketReportConsistencyAndDirectionalConfidence();

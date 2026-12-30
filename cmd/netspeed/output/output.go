@@ -101,8 +101,10 @@ func (o *Output) Progress(stage string, current, total int, value float64) {
 	defer o.mu.Unlock()
 	var valueStr string
 	switch stage {
-	case "download", "upload", "download baseline", "upload baseline":
-		valueStr = fmt.Sprintf("%.1f Mbps", value)
+	case "download", "upload":
+		if value > 0 {
+			valueStr = fmt.Sprintf("%.1f Mbps", value)
+		}
 	case "latency", "loaded-latency":
 		valueStr = fmt.Sprintf("%.1f ms", value)
 	}

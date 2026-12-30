@@ -23,7 +23,7 @@ void output_progress(const output_t *out, const char *stage,
     if (out->quiet || total <= 0) return;
     const char *unit = strstr(stage, "latency") ? "ms" :
                        (strstr(stage, "download") || strstr(stage, "upload")) ? "Mbps" : NULL;
-    if (unit)
+    if (unit && value > 0)
         fprintf(stderr, FIELD "%d/%d  %.2f %s\n", stage, current, total, value, unit);
     else
         fprintf(stderr, FIELD "%d/%d\n", stage, current, total);
