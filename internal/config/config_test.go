@@ -196,3 +196,20 @@ func TestValidateRejectsOriginWithPath(t *testing.T) {
 		t.Fatalf("validation error=%v; want origin-path rejection", err)
 	}
 }
+
+func TestEmbeddedTurnTCPRequiresOptIn(t *testing.T) {
+	cfg := Default()
+	if cfg.EmbeddedTurnTCP {
+		t.Fatal("embedded TURN TCP must be opt-in")
+	}
+	cfg.EmbeddedTurnTCP = true
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("TCP fallback enabled without an embedded relay")
+	}
+	t.Setenv("NETSPEEDD_EMBEDDED_TURN", "true")
+	t.Setenv("NETSPEEDD_EMBEDDED_TURN_TCP", "true")
+	cfg, err := FromEnv()
+	if err != nil || !cfg.EmbeddedTurnTCP {
+		t.Fatalf("embedded TURN TCP environment setting failed: %v", err)
+	}
+}

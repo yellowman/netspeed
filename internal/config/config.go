@@ -100,6 +100,8 @@ type Config struct {
 	// EmbeddedTurn enables the built-in TURN server. It is opt-in and defaults
 	// to loopback unless netspeedd has a specific HTTP listen IP.
 	EmbeddedTurn         bool
+	EmbeddedTurnTCP      bool
+	EmbeddedTurnTCPURL   string // Populated after binding, like EmbeddedTurnPort.
 	EmbeddedTurnAddr     string
 	EmbeddedTurnPublicIP string
 	EmbeddedTurnPort     string
@@ -263,6 +265,9 @@ func ApplyEnv(cfg *Config) error {
 	if err := setBoolEnv(&cfg.EmbeddedTurn, "NETSPEEDD_EMBEDDED_TURN"); err != nil {
 		return err
 	}
+	if err := setBoolEnv(&cfg.EmbeddedTurnTCP, "NETSPEEDD_EMBEDDED_TURN_TCP"); err != nil {
+		return err
+	}
 	setStringEnv(&cfg.EmbeddedTurnAddr, "NETSPEEDD_EMBEDDED_TURN_ADDR")
 	setStringEnv(&cfg.EmbeddedTurnPublicIP, "NETSPEEDD_EMBEDDED_TURN_PUBLIC_IP")
 	if err := setInt64Env(&cfg.EmbeddedTurnMaxMbps, "NETSPEEDD_EMBEDDED_TURN_MAX_MBPS", positive); err != nil {
@@ -377,6 +382,9 @@ func (cfg *Config) Validate() error {
 		return fmt.Errorf("TURN secret configured without any TURN servers")
 	}
 
+	if cfg.EmbeddedTurnTCP && !cfg.EmbeddedTurn {
+		return fmt.Errorf("embedded TURN TCP requires embedded TURN")
+	}
 	if cfg.EmbeddedTurn {
 		if len(cfg.TurnServers) > 0 && cfg.EmbeddedTurnPort == "" {
 			return fmt.Errorf("embedded TURN and user-configured external TURN servers are mutually exclusive")

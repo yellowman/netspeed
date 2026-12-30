@@ -63,9 +63,10 @@ func main() {
 		turnServers        = flag.String("turn-servers", "", "External STUN/TURN URLs (comma-separated)")
 		turnRealm          = flag.String("turn-realm", "", "TURN realm")
 		embeddedTurn       = flag.Bool("embedded-turn", false, "Enable embedded TURN server (opt-in)")
+		embeddedTurnTCP    = flag.Bool("embedded-turn-tcp", false, "Also accept browser TURN over TCP on the embedded TURN port")
 		embeddedTurnAddr   = flag.String("embedded-turn-addr", "", "Embedded TURN UDP address (default explicit HTTP listen IP or 127.0.0.1, port 3478)")
 		embeddedTurnIP     = flag.String("embedded-turn-ip", "", "Advertised relay IP for a custom non-loopback TURN listener")
-		embeddedTurnMbps   = flag.Int64("embedded-turn-max-mbps", 0, "Embedded TURN combined UDP rate ceiling")
+		embeddedTurnMbps   = flag.Int64("embedded-turn-max-mbps", 0, "Embedded TURN combined rate ceiling")
 		webDir             = flag.String("web-dir", "", "Override the embedded web UI with files from this directory")
 		consoleLog         = flag.Bool("log", false, "Log daemon activity and requests to stderr")
 		showVersion        = flag.Bool("version", false, "Show version information")
@@ -196,6 +197,9 @@ func main() {
 	if flagsSet["embedded-turn"] {
 		cfg.EmbeddedTurn = *embeddedTurn
 	}
+	if flagsSet["embedded-turn-tcp"] {
+		cfg.EmbeddedTurnTCP = *embeddedTurnTCP
+	}
 	setStringFlag(flagsSet, "embedded-turn-addr", &cfg.EmbeddedTurnAddr, *embeddedTurnAddr)
 	setStringFlag(flagsSet, "embedded-turn-ip", &cfg.EmbeddedTurnPublicIP, *embeddedTurnIP)
 	if flagsSet["embedded-turn-max-mbps"] {
@@ -216,12 +220,15 @@ func main() {
 	var turnServer *turnserver.Server
 	if cfg.EmbeddedTurn {
 		turnServer, err = turnserver.New(turnserver.Config{
-			ListenAddr:       cfg.EmbeddedTurnAddr,
-			Realm:            cfg.TurnRealm,
-			Secret:           cfg.TurnSecret,
-			PublicIP:         cfg.EmbeddedTurnPublicIP,
-			MaxMbps:          cfg.EmbeddedTurnMaxMbps,
-			MaxCredentialTTL: cfg.MaxTurnTTL,
+			ListenAddr:        cfg.EmbeddedTurnAddr,
+			EnableTCP:         cfg.EmbeddedTurnTCP,
+			MaxTCPConnections: cfg.MaxWebRTCSessions,
+			MaxTCPPerClient:   cfg.MaxWebRTCSessionsPerClient,
+			Realm:             cfg.TurnRealm,
+			Secret:            cfg.TurnSecret,
+			PublicIP:          cfg.EmbeddedTurnPublicIP,
+			MaxMbps:           cfg.EmbeddedTurnMaxMbps,
+			MaxCredentialTTL:  cfg.MaxTurnTTL,
 		})
 		if err != nil {
 			diagnostics.Fatalf("Failed to start embedded TURN server: %v", err)
@@ -244,6 +251,10 @@ func main() {
 		cfg.TurnServers = []string{
 			fmt.Sprintf("stun:%s:%s", uriHost, port),
 			fmt.Sprintf("turn:%s:%s?transport=udp", uriHost, port),
+		}
+		if cfg.EmbeddedTurnTCP {
+			cfg.EmbeddedTurnTCPURL = fmt.Sprintf("turn:%s:%s?transport=tcp", uriHost, port)
+			log.Printf("Embedded TURN TCP fallback listening on %s", turnServer.ListenAddr())
 		}
 		log.Printf("Embedded TURN listening on %s, advertised as %s, max=%d Mbps", turnServer.ListenAddr(), advertisedIP, cfg.EmbeddedTurnMaxMbps)
 	}

@@ -286,8 +286,16 @@ exclusive. A TURN URL without a shared secret, an orphaned shared secret, an
 invalid URL scheme, a short secret, or a non-loopback embedded listener without
 an advertised IP fails startup validation.
 
-The embedded server supports UDP relay only. TCP/TLS relay listeners and
-distributed quota coordination are outside its scope.
+With `-embedded-turn-tcp` the daemon also accepts TURN over TCP at the
+same address and port. Startup fails if either socket cannot bind. Both
+transports share the credential rules, permission checks and combined byte
+budget. Exceeding that budget closes a TCP stream. The UDP metrics still
+count only UDP traffic. TCP connections have a separate admission count
+using the configured global and per-client WebRTC session limits, a 30-second
+read inactivity timeout and explicit shutdown cleanup. The credential
+response advertises `tcpFallback` separately so existing clients retain the
+UDP path. The browser reports delivery without scoring UDP loss on that
+transport. The embedded listener does not offer TURN over TLS.
 
 ## 8. operational metrics
 
@@ -347,9 +355,10 @@ Metrics are process-local and reset on restart.
 | `-turn-realm` | `NETSPEEDD_TURN_REALM` | `netspeed` |
 | none | `NETSPEEDD_MAX_TURN_TTL` | 600 seconds |
 | `-embedded-turn` | `NETSPEEDD_EMBEDDED_TURN` | false |
+| `-embedded-turn-tcp` | `NETSPEEDD_EMBEDDED_TURN_TCP` | false, requires embedded TURN |
 | `-embedded-turn-addr` | `NETSPEEDD_EMBEDDED_TURN_ADDR` | specific HTTP listen IP or loopback, UDP 3478 |
 | `-embedded-turn-ip` | `NETSPEEDD_EMBEDDED_TURN_PUBLIC_IP` | required for custom non-loopback listener |
-| `-embedded-turn-max-mbps` | `NETSPEEDD_EMBEDDED_TURN_MAX_MBPS` | 100 Mbps combined UDP |
+| `-embedded-turn-max-mbps` | `NETSPEEDD_EMBEDDED_TURN_MAX_MBPS` | 100 Mbps combined across enabled transports |
 
 Existing daemon settings such as listen address, TLS paths, CORS origins, maximum
 transfer bytes, locations, GeoIP databases, hostname, and colo remain available.

@@ -999,17 +999,24 @@ const SpeedTest = (function() {
         let impreciseGeneration = 0;
         const waiters = new Set();
 
+        // A visible tab can still deliver a timer late. Let network events
+        // wake due probes without adding a poll loop or changing the spacing.
+        function progress(fresh = false) {
+            if (!active || !waiters.size) return;
+            const now = performance.now();
+            for (const wake of waiters) wake(null, now, fresh);
+        }
+
         return {
+            progress,
             begin(accurate = true) {
                 const token = { accurate, ended: false };
                 active++;
-                // Buffered chunks can drain before a polling timer gets a turn.
-                // Wake the probe on the first active transfer in this interval.
-                if (active === 1) for (const wake of waiters) wake();
                 if (!accurate) {
                     impreciseActive++;
                     impreciseGeneration++;
                 }
+                progress(active === 1);
                 return token;
             },
             end(token) {
@@ -1028,8 +1035,9 @@ const SpeedTest = (function() {
                 if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
                 if (active > 0 && preferStartAfter === null) return Promise.resolve();
                 return new Promise((resolve, reject) => {
-                    const wake = (error, expired = false) => {
-                        if (!expired && !error && preferStartAfter !== null && performance.now() < preferStartAfter) return;
+                    const due = performance.now() + timeoutMs;
+                    const wake = (error, now = Infinity, fresh = false) => {
+                        if (!error && preferStartAfter !== null && now < (fresh ? preferStartAfter : due)) return;
                         clearTimeout(timer);
                         signal?.removeEventListener('abort', abort);
                         waiters.delete(wake);
@@ -1038,7 +1046,7 @@ const SpeedTest = (function() {
                     };
                     const abort = () => wake(new DOMException('Aborted', 'AbortError'));
                     const timer = setTimeout(() => {
-                        if (preferStartAfter !== null) wake(null, true);
+                        if (preferStartAfter !== null) wake();
                         else wake(new Error('Timed out waiting for sustained load'));
                     }, timeoutMs);
                     signal?.addEventListener('abort', abort);
@@ -1073,6 +1081,7 @@ const SpeedTest = (function() {
                     const count = Math.min(remaining, zeroChunk.byteLength);
                     controller.enqueue(count === zeroChunk.byteLength ? zeroChunk : zeroChunk.subarray(0, count));
                     remaining -= count;
+                    activity?.progress();
                     // Close on the next pull, after fetch has consumed the final
                     // queued chunk. The enclosing request keeps activity active
                     // until the verified receipt has been consumed.
@@ -1123,6 +1132,7 @@ const SpeedTest = (function() {
             xhr.upload.onloadstart = () => {
                 if (!token && activity) token = activity.begin(true);
             };
+            if (activity) xhr.upload.onprogress = () => activity.progress();
             xhr.onload = () => {
                 finishActivity();
                 try {
@@ -1918,6 +1928,13 @@ const SpeedTest = (function() {
         return samples;
     }
 
+    class LoadedLatencyError extends Error {
+        constructor(condition, samples, count, lastError) {
+            super(`${condition} loaded latency produced ${samples.length}/${count} continuously-overlapped probes${lastError ? `: ${lastError.message}` : ''}`);
+            this.samples = samples;
+        }
+    }
+
     async function runLoadedLatencyProbes(
         condition,
         count,
@@ -1966,16 +1983,19 @@ const SpeedTest = (function() {
                 if (callbacks.onLatencyProgress) {
                     callbacks.onLatencyProgress(condition, samples.length, count, sample);
                 }
-                if (samples.length < count && attempt + 1 < maxAttempts) await sleep(LOADED_PROBE_SPACING_MS);
+                if (samples.length < count && attempt + 1 < maxAttempts && !shouldStop()) {
+                    await activity.waitActive(LOADED_PROBE_SPACING_MS, abortController?.signal,
+                        performance.now() + LOADED_PROBE_SPACING_MS);
+                }
             } catch (err) {
                 if (err?.name === 'AbortError') throw err;
-                lastError = err;
                 if (shouldStop()) break;
+                lastError = err;
             }
         }
 
         if (samples.length < requiredSuccessfulRuns(count)) {
-            throw new Error(`${condition} loaded latency produced ${samples.length}/${count} continuously-overlapped probes${lastError ? `: ${lastError.message}` : ''}`);
+            throw new LoadedLatencyError(condition, samples, count, lastError);
         }
         return samples;
     }
@@ -2052,7 +2072,10 @@ const SpeedTest = (function() {
         const preview = callbacks.onWindowProgress && typeof requestAnimationFrame === 'function'
             ? windowPreview(direction, plan, windowIndex, windowStart, callbacks.onWindowProgress)
             : null;
-        activity.noteBytes = preview?.add;
+        activity.noteBytes = count => {
+            activity.progress();
+            preview?.add(count);
+        };
         releaseWorkers();
         let probes = [];
         let probeError = null;
@@ -2069,24 +2092,26 @@ const SpeedTest = (function() {
                 .catch(err => { probeError = err; })
             : Promise.resolve();
 
-        // The timer stops new worker requests and probe retries. Already
-        // in-flight transfers drain and remain in the aggregate, but a gap-prone
-        // probe loop cannot extend a nominal 1.5-second window indefinitely.
-        await sleep(Math.max(0, Math.ceil(deadline - performance.now())));
-        stopRequested = true;
-        activity.stopWaiting();
+        // Each worker checks the admission deadline before issuing a request.
+        // End the interval when the last worker drains, even if the browser
+        // has delayed a timer or an independent latency callback.
+        let windowEnd, ts;
         try {
-            await Promise.all([Promise.all(workers), probePromise]);
+            await Promise.all(workers);
+            windowEnd = performance.now();
+            ts = Date.now();
         } finally {
+            stopRequested = true;
+            activity.stopWaiting();
             preview?.close();
         }
-        const windowEnd = performance.now();
+        await probePromise;
 
         if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (probeError) throw probeError;
         if (requestCount === 0 || bytesTransferred <= 0) {
             throw new Error(`${direction} window ${windowIndex + 1} completed no verified requests${lastError ? `: ${lastError.message}` : ''}`);
         }
+        if (probeError) throw probeError;
         const durationMs = windowEnd - windowStart;
         if (!Number.isFinite(durationMs) || durationMs <= 0) {
             throw new Error(`${direction} window ${windowIndex + 1} has invalid duration ${durationMs}`);
@@ -2094,7 +2119,7 @@ const SpeedTest = (function() {
 
         return {
             sample: {
-                ts: Date.now(),
+                ts,
                 direction,
                 sizeBytes: bytesTransferred,
                 durationMs,
@@ -2311,6 +2336,7 @@ const SpeedTest = (function() {
         }
         if (error) return new Error(`No TURN relay candidate gathered (ICE error ${error})`);
         if (ice.relayEvents) return new Error('The browser found a TURN relay but omitted it from the offer');
+        if (ice.timedOut && ice.state === 'new') return new Error('The browser did not start ICE gathering before timeout');
         if (ice.timedOut) return new Error('No TURN relay candidate gathered before timeout');
         if (ice.transports.length === 1 && ice.transports[0] === 'udp') {
             return new Error('No TURN relay candidate gathered. Check whether the browser or proxy restricts WebRTC UDP');
@@ -2348,6 +2374,7 @@ const SpeedTest = (function() {
                     const complete = pc.iceGatheringState === 'complete';
                     if (ice.relayCandidates && (complete || deadline)) return resolve(offer);
                     if (deadline || (complete && !ice.relayEvents)) {
+                        ice.state = pc.iceGatheringState;
                         ice.timedOut = deadline && !complete;
                         return reject(relayFailure(ice, turnUrls));
                     }
@@ -2367,6 +2394,44 @@ const SpeedTest = (function() {
             clearTimeout(settle);
             signal?.removeEventListener('abort', abort);
             pc.onicecandidate = pc.onicegatheringstatechange = pc.onicecandidateerror = null;
+        }
+    }
+
+    // Keep a working UDP path out of competition with TCP. Only a server
+    // explicitly offering a fallback can receive a second gathering attempt.
+    // No signaling or measurement frames have been sent at this point.
+    async function gatherPacketRelay(credentials, signal, ice) {
+        const servers = Array.isArray(credentials.servers) ? credentials.servers : [];
+        const urls = servers.filter(url => typeof url === 'string' && /^turns?:/i.test(url));
+        if (!urls.length) throw new Error('TURN server not configured');
+
+        async function gather(urls, evidence) {
+            if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            const pc = new RTCPeerConnection({
+                iceServers: [{ urls, username: credentials.username, credential: credentials.credential }],
+                iceTransportPolicy: 'relay'
+            });
+            try {
+                const dc = pc.createDataChannel('packet-loss', { ordered: false, maxRetransmits: 0 });
+                dc.binaryType = 'arraybuffer';
+                const offer = await gatherRelayOffer(pc, signal, urls, evidence);
+                return { pc, dc, offer };
+            } catch (error) {
+                pc.close();
+                throw error;
+            }
+        }
+
+        try {
+            return await gather(urls, ice);
+        } catch (error) {
+            const tcp = credentials.tcpFallback;
+            if (error.name === 'AbortError' || ice.state === 'new' || ice.relayCandidates !== 0 || ice.relayEvents ||
+                ice.transports.some(transport => transport !== 'udp') ||
+                ice.errorCodes.some(code => code !== 701) ||
+                typeof tcp !== 'string' || !/^turn:/i.test(tcp) || turnTransport(tcp) !== 'tcp') throw error;
+            ice.tcpFallback = {};
+            return gather([tcp], ice.tcpFallback);
         }
     }
 
@@ -2435,20 +2500,11 @@ const SpeedTest = (function() {
             const credType = (credResponse.headers.get('Content-Type') || '').toLowerCase();
             if (!credType.startsWith('application/json')) throw new Error('TURN credentials returned non-JSON data');
             const turnCreds = await readJSONBody(credResponse, MAX_TURN_CREDENTIAL_BYTES);
-            const servers = Array.isArray(turnCreds.servers) ? turnCreds.servers : [];
-            const turnUrls = servers.filter(url => typeof url === 'string' && /^turns?:/i.test(url));
-            if (turnUrls.length === 0) throw new Error('TURN server not configured');
-
-            pc = new RTCPeerConnection({
-                iceServers: [{
-                    urls: turnUrls,
-                    username: turnCreds.username,
-                    credential: turnCreds.credential
-                }],
-                iceTransportPolicy: 'relay'
-            });
-            dc = pc.createDataChannel('packet-loss', { ordered: false, maxRetransmits: 0 });
-            dc.binaryType = 'arraybuffer';
+            ice = {};
+            const relay = await gatherPacketRelay(turnCreds, abortController?.signal, ice);
+            pc = relay.pc;
+            dc = relay.dc;
+            const offer = relay.offer;
 
             const sendTimes = new Map();
             const acknowledgements = new Map();
@@ -2465,8 +2521,6 @@ const SpeedTest = (function() {
                 }
             };
 
-            ice = {};
-            const offer = await gatherRelayOffer(pc, abortController?.signal, turnUrls, ice);
             const offerResponse = await fetch(apiURL('/api/packet-test/offer'), requestOptions({
                 method: 'POST',
                 headers: authenticatedHeaders({ 'Content-Type': 'application/json' }),
@@ -2520,7 +2574,11 @@ const SpeedTest = (function() {
             const jitterMs = jitter(cleanedRTT);
 
             results.dataChannelStats = await collectDataChannelStats(pc);
-            results.lossPattern = analyzeLossPattern(actualSent, acknowledgements);
+            // The relay candidate itself can say "udp" even when the hop
+            // between the browser and TURN uses a reliable byte stream.
+            const relayProtocol = results.dataChannelStats?.relayProtocol;
+            const reliable = !!ice.tcpFallback || relayProtocol === 'tcp' || relayProtocol === 'tls' ||
+                !ice.transports.includes('udp');
 
             const reportResponse = await fetch(apiURL('/api/packet-test/report'), requestOptions({
                 method: 'POST',
@@ -2576,6 +2634,15 @@ const SpeedTest = (function() {
                 jitterMs,
                 testId
             };
+            if (reliable) {
+                result.unavailable = true;
+                result.reason = `TURN over TCP returned ${acknowledgementCount} of ${actualSent} acknowledgements. TCP retransmissions can hide packet loss.`;
+                result.lossPercent = result.transactionLossPercent = null;
+                result.forwardLossPercent = result.reverseAcknowledgementLossPercent = null;
+                result.deliveryTransport = 'tcp';
+            } else {
+                results.lossPattern = analyzeLossPattern(actualSent, acknowledgements);
+            }
             results.packetLoss = result;
             return result;
         } catch (err) {
@@ -3367,27 +3434,35 @@ const SpeedTest = (function() {
             // Loaded probes are collected inside the selected download and
             // upload windows, so this stage runs concurrently with both.
             emitStageChange('loaded-latency', 'running');
-            if (callbacks.onProgress) callbacks.onProgress('download', 0);
-            await runDownloadTests();
-            emitStageChange('download', 'succeeded');
-
-            emitStageChange('upload', 'running');
-            if (callbacks.onProgress) callbacks.onProgress('upload', 0);
-            await runUploadTests();
-            emitStageChange('upload', 'succeeded');
-
-            const loadedMinimum = requiredSuccessfulRuns(CONFIG.loadedLatencyProbes);
-            const loadedCounts = {
+            const overlapErrors = [];
+            for (const [direction, measure] of [['download', runDownloadTests], ['upload', runUploadTests]]) {
+                if (direction === 'upload') emitStageChange(direction, 'running');
+                if (callbacks.onProgress) callbacks.onProgress(direction, 0);
+                try {
+                    await measure();
+                    emitStageChange(direction, 'succeeded');
+                } catch (error) {
+                    // Keep the failed window out of the ledger. Preserve its
+                    // accepted echoes and finish independent measurements.
+                    if (!(error instanceof LoadedLatencyError)) throw error;
+                    results.latencySamples.push(...error.samples);
+                    overlapErrors.push(error.message);
+                    emitStageChange(direction, 'failed', { reason: error.message });
+                }
+            }
+            const counts = {
                 download: results.latencySamples.filter(sample => sample.condition === 'download' && sample.loadOverlapped === true).length,
                 upload: results.latencySamples.filter(sample => sample.condition === 'upload' && sample.loadOverlapped === true).length
             };
-            if (loadedCounts.download >= loadedMinimum && loadedCounts.upload >= loadedMinimum) {
-                emitStageChange('loaded-latency', 'succeeded', { counts: loadedCounts });
+            const minimum = requiredSuccessfulRuns(CONFIG.loadedLatencyProbes);
+            if (!overlapErrors.length && (counts.download < minimum || counts.upload < minimum)) {
+                overlapErrors.push(`Loaded latency requires ${minimum} verified probes in each direction`);
+            }
+            const overlapFailure = overlapErrors.join('. ');
+            if (overlapFailure) {
+                emitStageChange('loaded-latency', 'failed', { counts, reason: overlapFailure });
             } else {
-                emitStageChange('loaded-latency', 'unavailable', {
-                    counts: loadedCounts,
-                    reason: `Loaded latency requires ${loadedMinimum} verified probes in each direction`
-                });
+                emitStageChange('loaded-latency', 'succeeded', { counts });
             }
             if (callbacks.onProgress) callbacks.onProgress('loaded-latency', 100);
 
@@ -3407,6 +3482,7 @@ const SpeedTest = (function() {
             }
 
             results.endTime = Date.now();
+            if (overlapFailure) throw new Error(overlapFailure);
 
             emitStageChange('complete', 'running');
 
@@ -3564,6 +3640,7 @@ const SpeedTest = (function() {
             decodePacketFrame,
             validatePacketReport,
             gatherRelayOffer,
+            gatherPacketRelay,
             waitForPacketChannel,
             percentile,
             prepareLatency,

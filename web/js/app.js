@@ -43,7 +43,6 @@
         cacheElements();
         setupEventListeners();
         setupTheme();
-        setupMotion();
 
         // Check if viewing shared results
         const isSharedView = checkForSharedResults();
@@ -251,30 +250,6 @@
         }, true);
     }
 
-    // Follow the browser until the user chooses a site-specific override.
-    function setupMotion() {
-        const button = document.querySelector('#motionToggle');
-        if (!button) return;
-        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-        const key = 'netspeed.motion';
-        let preference = localStorage.getItem(key);
-        function apply() {
-            const enabled = preference === null ? !reduced.matches : preference === 'on';
-            document.body.toggleAttribute('data-motion', enabled);
-            button.setAttribute('aria-pressed', String(enabled));
-            button.querySelector('span').textContent = enabled ? 'on' : 'off';
-        }
-        button.addEventListener('click', () => {
-            const enabled = !document.body.hasAttribute('data-motion');
-            preference = enabled === !reduced.matches ? null : enabled ? 'on' : 'off';
-            apply();
-            if (preference === null) localStorage.removeItem(key);
-            else localStorage.setItem(key, preference);
-        });
-        reduced.addEventListener('change', apply);
-        apply();
-    }
-
     /**
      * Setup theme based on user preference
      */
@@ -403,6 +378,13 @@
                 showError('Speed test failed. Please try again.');
             }
             state.evidence = { ...SpeedTest.getResults(), measurementEvents: state.measurementEvents, error: { name: err.name, message: err.message }, stageOutcomes: state.stageOutcomes };
+            const { packetLoss, dataChannelStats } = state.evidence;
+            if (packetLoss) {
+                state.packetLoss = packetLoss;
+                updatePacketLossDetails(packetLoss);
+                updateDataChannelStatsDisplay(dataChannelStats);
+                updatePacketHeadline(packetLoss.lossPercent);
+            }
             window.NetspeedEvidence?.setResults(state.evidence);
         }
 
@@ -858,10 +840,7 @@
             setReading(elements.jitterValue, Number.isFinite(summary.jitterMs) ? summary.jitterMs.toFixed(1) : 'Not measured');
         }
 
-        setReading(elements.packetLossValue, Number.isFinite(summary.packetLossPercent)
-            ? summary.packetLossPercent.toFixed(2) : 'Not measured');
-        const packetLossUnit = document.getElementById('packetLossUnit');
-        if (packetLossUnit) packetLossUnit.textContent = Number.isFinite(summary.packetLossPercent) ? '%' : '';
+        updatePacketHeadline(summary.packetLossPercent);
 
         // Update measure time
         if (elements.measureTime) {
@@ -1401,13 +1380,21 @@
         }
     }
 
+    function updatePacketHeadline(percent) {
+        setReading(elements.packetLossValue, Number.isFinite(percent)
+            ? percent.toFixed(2) : 'Not measured');
+        const packetLossUnit = document.getElementById('packetLossUnit');
+        if (packetLossUnit) packetLossUnit.textContent = Number.isFinite(percent) ? '%' : '';
+    }
+
     /**
      * Update packet loss details
      */
     function updatePacketLossDetails(packetLoss) {
-        // Handle unavailable state (WebRTC failed)
         if (packetLoss.unavailable) {
-            const errorMsg = `Unable to perform measurement: ${packetLoss.reason || 'Unknown error'}`;
+            const deliveredOverTCP = packetLoss.deliveryTransport === 'tcp';
+            const errorMsg = deliveredOverTCP ? packetLoss.reason
+                : `Unable to perform measurement: ${packetLoss.reason || 'Unknown error'}`;
             const naMarker = '<span class="na-marker">Not measured</span>';
             if (elements.packetLossValue) {
                 setReading(elements.packetLossValue, 'Not measured');
@@ -1423,7 +1410,8 @@
                 elements.packetLossDetail.textContent = ascii(errorMsg);
             }
             if (elements.packetsReceived) {
-                elements.packetsReceived.textContent = 'Not measured';
+                elements.packetsReceived.textContent = deliveredOverTCP
+                    ? `${packetLoss.received}/${packetLoss.sent} over TCP` : 'Not measured';
             }
             if (elements.rttMin) elements.rttMin.innerHTML = naMarker;
             if (elements.rttMedian) elements.rttMedian.innerHTML = naMarker;
@@ -2591,11 +2579,13 @@
                 'prflx': 'Peer reflexive',
                 'relay': 'TURN relay'
             };
-            elements.connectionPath.textContent = pathLabels[stats.connectionType] || '-';
+            elements.connectionPath.textContent = state.packetLoss?.deliveryTransport === 'tcp'
+                ? 'TURN over TCP' : pathLabels[stats.connectionType] || '-';
         }
 
         if (elements.webrtcProtocol) {
-            elements.webrtcProtocol.textContent = stats.protocol?.toUpperCase() || 'UDP';
+            elements.webrtcProtocol.textContent = state.packetLoss?.deliveryTransport === 'tcp'
+                ? 'TCP' : (stats.relayProtocol || stats.protocol)?.toUpperCase() || 'UDP';
         }
 
         if (elements.iceRtt) {

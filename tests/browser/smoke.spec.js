@@ -578,6 +578,7 @@ async function checkMotion(page, spinning) {
 
 test('Standard spins in opposite directions, then keeps just the waves moving', async ({ page }) => {
     test.setTimeout(90_000);
+    await page.addInitScript(() => localStorage.setItem('netspeed.motion', 'off'));
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await boundedMeasurement(page, '/');
     expect(await page.evaluate(() => window.crossOriginIsolated)).toBe(true);
@@ -595,14 +596,8 @@ test('Standard spins in opposite directions, then keeps just the waves moving', 
     await expect(waves.last()).toHaveCSS('animation-name', 'wave-drift');
     await expect(page.locator('.dial-live')).toHaveCSS('transform', 'none');
     await checkMotion(page, true);
-    const motion = page.getByRole('button', { name: 'Motion' });
+    await expect(page.getByRole('button', { name: 'Motion' })).toHaveCount(0);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await expect(motion).toHaveAttribute('aria-pressed', 'false');
-    for (const layer of [sweep, ticks, waves.first(), waves.last()]) {
-        await expect(layer).toHaveCSS('animation-name', 'none');
-    }
-    await motion.click();
-    await expect(motion).toHaveAttribute('aria-pressed', 'true');
     await checkMotion(page, true);
     await expect(page.locator('#progressStatus')).toHaveText('Test complete', { timeout: 75_000 });
     await expect(sweep).toBeVisible();
@@ -618,11 +613,42 @@ test('Standard spins in opposite directions, then keeps just the waves moving', 
         await expect(page.locator('#downloadResultsBtn')).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
-    await motion.click();
-    await expect(waves.first()).toHaveCSS('animation-name', 'none');
-    await motion.click();
-    await page.reload();
-    await expect(motion).toHaveAttribute('aria-pressed', 'true');
-    await motion.click();
-    await expect(motion).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('missing the third upload echo fails overlap but preserves independent UDP evidence', async ({ page }) => {
+    test.skip(process.env.NETSPEED_E2E_TURN !== '1', 'Requires embedded TURN');
+    test.setTimeout(90000);
+    await boundedMeasurement(page, '/', { packets: true });
+    await page.evaluate(() => {
+        const app = window.NetspeedApp;
+        Object.assign(app.SpeedTest.CONFIG, { packetLossPackets: 30, packetLossExtraWait: 500 });
+        // Deliver the third actual echo after its load interval has drained.
+        const descriptor = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
+        Object.defineProperty(WebSocket.prototype, 'onmessage', {
+            ...descriptor,
+            set(handler) {
+                if (!handler) return descriptor.set.call(this, handler);
+                descriptor.set.call(this, event => {
+                    const uploads = app.state.measurementEvents.filter(e => e.type === 'latency' && e.condition === 'upload');
+                    if (uploads.length === 2) setTimeout(() => handler.call(this, event), 2400);
+                    else handler.call(this, event);
+                });
+            }
+        });
+    });
+    await page.locator('#startTestBtn').click();
+    await expect(page.locator('#progressStatus')).toHaveText('Test failed', { timeout: 75000 });
+    const result = JSON.parse(await page.locator('#rawEvidence').textContent());
+    expect(result.error.message).toContain('2/5 continuously-overlapped probes');
+    expect(result.stageOutcomes.upload.outcome).toBe('failed');
+    expect(result.throughputSamples.some(s => s.direction === 'upload' && s.windowIndex === 1)).toBe(false);
+    expect(result.stageOutcomes['loaded-latency']).toMatchObject({ outcome: 'failed', counts: { upload: 2 } });
+    expect(result.latencySamples.filter(s => s.condition === 'upload')).toHaveLength(2);
+    expect(result.discardedLatencySamples.some(s => s.discardReason === 'no-continuous-load-overlap')).toBe(true);
+    expect(result.stageOutcomes.complete.outcome).toBe('failed');
+    expect(result.summary).toBeUndefined();
+    expect(result.stageOutcomes['packet-loss'].outcome).toBe('succeeded');
+    expect(result.packetLoss.received).toBeGreaterThan(0);
+    expect(result.packetLoss.ice.tcpFallback).toBeUndefined();
+    expect(result.dataChannelStats.relayProtocol).toBe('udp');
 });

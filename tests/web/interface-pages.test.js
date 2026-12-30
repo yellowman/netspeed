@@ -64,7 +64,7 @@ for (const [pageName, variant] of [['index.html', 'standard'], ['alternate.html'
     } else {
         assert.doesNotMatch(html, /class="instrument-readout"|id="acquisitionLedger"/);
     }
-    assert.equal(counts.has('motionToggle'), variant === 'standard', 'only Standard has a moving dial');
+    assert.equal(counts.has('motionToggle'), false);
     if (variant === 'standard') {
         assert.match(html, /id="connectionRibbon"/);
         assert.match(html, /id="measurementSignature"/);

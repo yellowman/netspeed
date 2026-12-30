@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { gatherRelayOffer, waitForPacketChannel } = require('../../web/js/speedtest.js').__test;
+const { gatherRelayOffer, gatherPacketRelay, waitForPacketChannel } = require('../../web/js/speedtest.js').__test;
 
 function peer(iceGatheringState, type) {
     return {
@@ -39,6 +39,46 @@ async function test() {
     assert.equal(silent.timedOut, false);
     assert.ok(silent.durationMs >= 0);
     assert.doesNotMatch(JSON.stringify(silent), /192\.0\.2|candidate:/);
+
+    const credentials = { servers: udp, tcpFallback: 'turn:192.0.2.24:3478?transport=tcp' };
+    const original = global.RTCPeerConnection;
+    try {
+        const calls = [];
+        let closed = 0;
+        let authFailure = false;
+        global.RTCPeerConnection = function (config) {
+            const urls = config.iceServers[0].urls;
+            calls.push(urls);
+            assert.equal(config.iceTransportPolicy, 'relay');
+            const pc = peer('complete', 'host');
+            pc.createDataChannel = () => ({});
+            pc.close = () => { closed++; };
+            const apply = pc.setLocalDescription;
+            pc.setLocalDescription = async offer => {
+                await apply.call(pc, offer);
+                if (authFailure) pc.onicecandidateerror({ errorCode: 401 });
+            };
+            return pc;
+        };
+        const stopped = new AbortController();
+        stopped.abort();
+        await assert.rejects(gatherPacketRelay(credentials, stopped.signal, {}), { name: 'AbortError' });
+        assert.equal(calls.length, 0);
+        authFailure = true;
+        await assert.rejects(gatherPacketRelay(credentials, undefined, {}), /ICE error 401/);
+        assert.deepEqual(calls, [udp], 'do not use TCP to repeat failed TURN authentication');
+        authFailure = false;
+        const attempts = {};
+        await assert.rejects(gatherPacketRelay(credentials, undefined, attempts), /No TURN relay/);
+        assert.deepEqual(calls, [udp, udp, [credentials.tcpFallback]]);
+        assert.equal(closed, 3);
+        assert.equal(attempts.relayCandidates, 0);
+        assert.equal(attempts.tcpFallback.relayCandidates, 0);
+        assert.doesNotMatch(JSON.stringify(attempts), /192\.0\.2|candidate:/);
+    } finally {
+        if (original === undefined) delete global.RTCPeerConnection;
+        else global.RTCPeerConnection = original;
+    }
 
     const mixed = {};
     await assert.rejects(gatherRelayOffer(peer('complete', 'host'), undefined,

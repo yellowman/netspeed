@@ -152,9 +152,9 @@ is inferred. Without an ASN match the browser displays **Unknown**.
 Standard opens with a single **Run test** control. During a test the dial
 shows progress through the measurement stages. Its ticks and progress arc
 rotate in opposite directions. At completion the dial stops, the center
-offers **Run again**, and the waves continue moving. The page follows the
-browser's reduced motion preference by default. Use **Motion** beside the
-theme button to switch these animations on or off for this site.
+offers **Run again**, and the waves continue moving. These animations
+start automatically in both Chrome and Firefox, even if a previous version
+saved motion as off.
 The results view puts download,
 upload, idle latency, jitter, and packet loss together above the detailed plots.
 The overview map uses local assets when location data is available.
@@ -477,6 +477,21 @@ gathering state, error codes, relay events and relay candidates in the offer.
 It omits raw ICE events, addresses, SDP and credentials. When available,
 `dataChannelStats.relayProtocol` describes the browser-to-relay transport.
 
+For browsers that cannot gather a UDP relay, enable the optional TCP listener
+on the same IP and port. Allow TCP 3478 as well as UDP 3478 on that host.
+
+```bash
+./bin/netspeedd -listen 192.0.2.2:8080 -embedded-turn -embedded-turn-tcp
+```
+
+The browser tries UDP first. Only if it cannot obtain a UDP candidate and
+the server advertises a fallback does it gather over TCP. It sends a single
+offer and records both attempts in `packetLoss.ice` and
+`packetLoss.ice.tcpFallback`. The packet panel shows the TURN/TCP
+acknowledgement counts. TCP can recover dropped packets, so loss percentages
+stay null and packet loss remains unmeasured. Go and C keep the UDP server
+list. An existing UDP-only deployment needs no changes.
+
 If ICE completes with zero candidates and no error code, check whether the
 browser permits WebRTC UDP. In Chrome, look for `WebRtcIPHandling` in
 `chrome://policy` and check extensions that manage WebRTC or proxy settings.
@@ -490,7 +505,7 @@ packets. Both counters cover all clients.
 Run `NETSPEED_E2E_TURN=1 make browser-smoke` with Playwright and Chromium
 installed to exercise the browser against a local embedded relay. The test
 checks the selected relay candidate, the 1,200-byte frame size, and the
-daemon's packet counters.
+daemon's packet counters. It also tests restricted UDP with and without a TCP fallback.
 
 metrics
 -------
@@ -717,7 +732,7 @@ information hierarchy, and evidence-workspace specification for all three views.
 - **Observatory** is a cooler, denser measurement workstation: compact readout, faint measurement grid, state-machine timeline, recessed inspector, and visible window ledger. Select a measurement or stage to inspect its evidence; hover a throughput chart or use its arrow/Home/End keys to inspect an exact recorded sample and its window strip.
 - **Phosphor** is a monochrome fixed-cell terminal with selectable **40/80/132 columns**, character plots, inverse-video controls, and F1–F4/Escape navigation. It defaults to 80 columns and shows endpoint coordinates locally without map tiles. It reflows on smaller screens instead of forcing horizontal scrolling. Its locally served [Glass TTY VT220 font](web/fonts/README.md) is a period reference, not a claim to emulate a particular machine.
 - All three use `web/js/layout.js` for the shared semantic layout and `web/js/evidence.js` for the same six-section evidence workspace. Full JSON retains telemetry that does not yet have a dedicated figure.
-- Browser JSON exports preserve `measurementEvents`: client progress-callback observations with `observedAt` timestamps and an explicit `source`, not inferred server events. Observatory shows four recent observations; Overview exposes full history. Compact shared links do not contain this history. Charts and completed readings do not animate on page load; reduced motion disables live animation by default.
+- Browser JSON exports preserve `measurementEvents`: client progress-callback observations with `observedAt` timestamps and an explicit `source`, not inferred server events. Observatory shows four recent observations; Overview exposes full history. Compact shared links do not contain this history. Charts and completed readings do not animate on page load.
 - The progressive rail consumes structured measurement outcomes. A skipped capability remains `unavailable`, a failed operation remains `failed`, and final analysis never blanket-marks earlier work successful.
 - Presentation links retain the supported shared-result `r` parameter while discarding unrelated query state, so a shared measurement survives switching among Standard, Observatory, and Phosphor.
 

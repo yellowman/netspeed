@@ -338,7 +338,10 @@ probe interval. With parallel workers, the probe prefers up to three active
 bodies for at most 5 ms before accepting a single active body. A transfer
 never waits for the probe.
 
-Window shutdown also wakes the waiter if no transfer began. For browser HTTP
+In the browser, body chunks, upload progress and new transfers also wake a
+probe whose spacing timer is overdue. The minimum spacing remains 25 ms.
+The last worker to drain ends the throughput interval even if a timer or
+probe callback runs late. Window shutdown wakes any remaining waiter. For browser HTTP
 probes the client takes the final activity snapshot when the response has
 been consumed. Waiting for the browser to publish Resource Timing data falls
 outside the measured interval.
@@ -360,7 +363,10 @@ three. The configured window timer stops new transfer requests and further
 probe retries; already in-flight transfers are allowed to drain and remain in
 the aggregate. If the timer expires after the minimum probe quorum has been
 accepted, loaded latency succeeds with that quorum. Otherwise the window fails
-instead of extending its nominal duration indefinitely.
+instead of extending its nominal duration indefinitely. The browser excludes
+that window, keeps the accepted echoes as evidence and can still measure the
+independent packet path. It marks the affected direction, loaded latency
+and the run failed and does not publish an overall score.
 
 ## 5. shared statistics
 
@@ -400,6 +406,13 @@ Session ownership, disconnect recovery, and teardown are defined by
 [`WEBRTC_LIFECYCLE.md`](WEBRTC_LIFECYCLE.md). Public-service limits and TURN
 hardening are defined by
 [`SERVICE_HARDENING.md`](SERVICE_HARDENING.md).
+
+When the optional browser TURN/TCP fallback is used, the same frames and
+daemon counters verify application delivery. The browser records the first
+UDP gathering outcome and the separate TCP outcome. It sets
+`packetLoss.deliveryTransport` to `tcp`, marks loss unavailable and leaves
+all loss percentages and the loss pattern null. TCP retransmissions on the
+client-to-relay hop can mask network loss even when SCTP retries are off.
 
 ### 6.2 frame layout
 

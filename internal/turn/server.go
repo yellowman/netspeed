@@ -21,7 +21,7 @@ import (
 	"github.com/yellowman/netspeed/internal/telemetry"
 )
 
-var errRelayRateLimited = errors.New("embedded TURN UDP rate limit exceeded")
+var errRelayRateLimited = errors.New("embedded TURN rate limit exceeded")
 
 // Server wraps a Pion TURN server.
 type Server struct {
@@ -38,6 +38,10 @@ type Server struct {
 type Config struct {
 	// ListenAddr is the UDP address to listen on.
 	ListenAddr string
+	// EnableTCP also accepts TURN over TCP on the same IP and port.
+	EnableTCP         bool
+	MaxTCPConnections int
+	MaxTCPPerClient   int
 	// Realm is the TURN realm.
 	Realm string
 	// Secret is the shared secret for credential generation. If empty, a random
@@ -46,7 +50,7 @@ type Config struct {
 	// PublicIP is the IP advertised for relay candidates. It is mandatory for a
 	// non-loopback listen address.
 	PublicIP string
-	// MaxMbps caps combined inbound and outbound bytes at the UDP socket.
+	// MaxMbps caps combined inbound and outbound bytes across both transports.
 	MaxMbps int64
 	// MaxCredentialTTL rejects otherwise valid usernames too far in the future.
 	MaxCredentialTTL int64
@@ -61,7 +65,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Realm = "netspeed"
 	}
 	if cfg.MaxMbps <= 0 {
-		return nil, fmt.Errorf("TURN UDP rate limit must be positive")
+		return nil, fmt.Errorf("TURN rate limit must be positive")
 	}
 	if cfg.MaxCredentialTTL < 60 {
 		cfg.MaxCredentialTTL = 600
@@ -114,8 +118,23 @@ func New(cfg Config) (*Server, error) {
 		permission = func(_ net.Addr, peer net.IP) bool { return peer.Equal(relayIP) }
 	}
 
+	var listeners []pionturn.ListenerConfig
+	if cfg.EnableTCP {
+		listener, err := newTCPListener(connection.LocalAddr().String(), metered.limiter, cfg.MaxTCPConnections, cfg.MaxTCPPerClient)
+		if err != nil {
+			_ = connection.Close()
+			return nil, fmt.Errorf("listen on TURN TCP address: %w", err)
+		}
+		listeners = append(listeners, pionturn.ListenerConfig{
+			Listener:              listener,
+			PermissionHandler:     permission,
+			RelayAddressGenerator: relayAddressGenerator,
+		})
+	}
+
 	turnServer, err := pionturn.NewServer(pionturn.ServerConfig{
-		Realm: cfg.Realm,
+		ListenerConfigs: listeners,
+		Realm:           cfg.Realm,
 		AuthHandler: func(attributes *pionturn.RequestAttributes) (string, []byte, bool) {
 			username, realm := attributes.Username, attributes.Realm
 			if realm != cfg.Realm {
@@ -149,6 +168,9 @@ func New(cfg Config) (*Server, error) {
 	})
 	if err != nil {
 		_ = connection.Close()
+		for _, cfg := range listeners {
+			_ = cfg.Listener.Close()
+		}
 		return nil, fmt.Errorf("create TURN server: %w", err)
 	}
 

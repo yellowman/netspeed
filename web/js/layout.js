@@ -52,7 +52,6 @@
                 <a href="phosphor.html" data-interface-link="phosphor">Phosphor</a>
             </nav>
             <div class="nav-tools">
-                <button class="text-button" id="motionToggle" type="button" aria-label="Motion" aria-pressed="false">Motion <span>off</span></button>
                 <button class="text-button" id="themeToggle" aria-label="Toggle dark/light mode">${icon('sun')}${icon('moon')}</button>
             </div>
         </header>`;

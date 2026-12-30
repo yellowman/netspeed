@@ -399,9 +399,6 @@ body[data-interface="standard"] .wordmark { display: inline-flex; align-items: c
 .app-nav nav a { display: grid; align-items: center; color: var(--muted); border-bottom: 2px solid transparent; padding-top: 2px; }
 .app-nav nav a:hover, .app-nav nav [aria-current] { color: var(--text); }
 .app-nav nav [aria-current] { border-color: var(--down); }
-#motionToggle { font-size: 13px; }
-#motionToggle span { display: inline-block; width: 3ch; text-align: left; }
-#motionToggle[aria-pressed="true"] span { color: var(--down); }
 body[data-interface="standard"] #themeToggle { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--rule); border-radius: 50%; color: var(--text); }
 body[data-interface="standard"] #themeToggle:hover { background: var(--surface-2); }
 :root[data-theme="dark"] .icon-moon, :root[data-theme="light"] .icon-sun { display: none; }
@@ -431,9 +428,9 @@ body[data-interface="standard"] .action-bar {
     75% { transform: translate(-4%, -1%) scaleY(1.04) skewY(-1.5deg); }
 }
 /* Move ordinary composited boxes so SVG masks and geometry stay static. */
-body[data-motion][data-run-state] .ribbon { will-change: transform; animation: wave-drift 23s ease-in-out infinite; }
-body[data-motion][data-run-state] .ribbon:last-child { animation-duration: 31s; animation-direction: reverse; }
-body[data-motion][data-run-state][data-paused] .ribbon { animation-play-state: paused; }
+body[data-run-state] .ribbon { will-change: transform; animation: wave-drift 23s ease-in-out infinite; }
+body[data-run-state] .ribbon:last-child { animation-duration: 31s; animation-direction: reverse; }
+body[data-run-state][data-paused] .ribbon { animation-play-state: paused; }
 .dial {
     width: clamp(250px, 35svh, 354px); max-width: 84vw; aspect-ratio: 1;
     position: relative; display: grid; place-items: center; border-radius: 50%;
@@ -450,10 +447,10 @@ body[data-motion][data-run-state][data-paused] .ribbon { animation-play-state: p
 .dial-pointer { display: none; stroke: var(--up); stroke-width: 4; stroke-linecap: round; }
 body[data-run-state="running"] .dial-pointer { display: block; }
 @keyframes dial-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-body[data-motion][data-run-state="running"] .scale { will-change: transform; }
-body[data-motion][data-run-state="running"] .dial-sweep { animation: dial-spin 2.6s linear infinite; }
-body[data-motion][data-run-state="running"] .dial-ticks { animation: dial-spin 18s linear infinite reverse; }
-body[data-motion][data-run-state="running"][data-paused] .scale { animation-play-state: paused; }
+body[data-run-state="running"] .scale { will-change: transform; }
+body[data-run-state="running"] .dial-sweep { animation: dial-spin 2.6s linear infinite; }
+body[data-run-state="running"] .dial-ticks { animation: dial-spin 18s linear infinite reverse; }
+body[data-run-state="running"][data-paused] .scale { animation-play-state: paused; }
 .dial #startTestBtn, .dial-live {
     width: 80%; height: 80%; padding: 0; border-radius: 50%; border: 2px solid transparent;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;

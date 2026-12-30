@@ -200,7 +200,9 @@
         const transports = latencyTransportLabels(data, true);
         if (transports) branches.push({ from: 'Client', link: transports, to: `${server}${Number.isFinite(data.summary?.latencyUnloadedMs) ? `${separator}${data.summary.latencyUnloadedMs.toFixed(1)} ms` : ''}` });
         const packet = data.packetLoss;
-        if (packet?.unavailable) branches.push({ from: 'Packet delivery', link: 'Not measured', to: packet.reason || 'Path unavailable' });
+        if (packet?.deliveryTransport === 'tcp') {
+            branches.push({ from: 'Packet delivery', link: 'TURN over TCP', to: `${packet.received}/${packet.sent} acknowledged` });
+        } else if (packet?.unavailable) branches.push({ from: 'Packet delivery', link: 'Not measured', to: packet.reason || 'Path unavailable' });
         else if (packet) {
             const type = data.dataChannelStats?.connectionType;
             const path = { relay: 'TURN relay', srflx: 'STUN NAT', host: 'Host candidate', prflx: 'Peer-reflexive candidate' }[type];

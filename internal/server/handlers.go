@@ -412,7 +412,9 @@ type TurnCredentialsResponse struct {
 	Credential string   `json:"credential"`
 	TTLSec     int64    `json:"ttlSec"`
 	Servers    []string `json:"servers"`
-	Realm      string   `json:"realm"`
+	// Keep the opt-in browser fallback out of the UDP clients' server list.
+	TCPFallback string `json:"tcpFallback,omitempty"`
+	Realm       string `json:"realm"`
 }
 
 func (s *Server) hasTURNServer() bool {
@@ -462,8 +464,9 @@ func (s *Server) handleTurnCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := TurnCredentialsResponse{
-		Servers: append([]string(nil), s.cfg.TurnServers...),
-		Realm:   s.cfg.TurnRealm,
+		Servers:     append([]string(nil), s.cfg.TurnServers...),
+		TCPFallback: s.cfg.EmbeddedTurnTCPURL,
+		Realm:       s.cfg.TurnRealm,
 	}
 	if hasTURN {
 		tokenBytes := make([]byte, 16)
