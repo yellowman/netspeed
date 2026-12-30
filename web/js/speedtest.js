@@ -735,7 +735,7 @@ const SpeedTest = (function() {
         };
     }
 
-    async function consumeMeasuredResponseBody(response, expectedBytes, expectedPayload) {
+    async function consumeMeasuredResponseBody(response, expectedBytes, expectedPayload, noteBytes) {
         if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) {
             throw new Error(`Invalid expected response size: ${expectedBytes}`);
         }
@@ -749,6 +749,7 @@ const SpeedTest = (function() {
             const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
             if (inspector) inspector.consume(bytes, received);
             received += bytes.byteLength;
+            noteBytes?.(bytes.byteLength);
             readChunks++;
             minimumReadChunkBytes = minimumReadChunkBytes === 0
                 ? bytes.byteLength
@@ -870,6 +871,7 @@ const SpeedTest = (function() {
         onMetaReceived: null,
         onDownloadProgress: null,
         onUploadProgress: null,
+        onWindowProgress: null,
         onLatencyProgress: null,
         onPacketLossProgress: null,
         onComplete: null,
@@ -1018,11 +1020,12 @@ const SpeedTest = (function() {
             snapshot() {
                 return { active, gapGeneration, impreciseActive, impreciseGeneration };
             },
-            waitActive(timeoutMs = 2000, signal = abortController?.signal) {
+            waitActive(timeoutMs = 2000, signal = abortController?.signal, preferStartAfter = null) {
                 if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
-                if (active > 0) return Promise.resolve();
+                if (active > 0 && preferStartAfter === null) return Promise.resolve();
                 return new Promise((resolve, reject) => {
-                    const wake = error => {
+                    const wake = (error, expired = false) => {
+                        if (!expired && !error && preferStartAfter !== null && performance.now() < preferStartAfter) return;
                         clearTimeout(timer);
                         signal?.removeEventListener('abort', abort);
                         waiters.delete(wake);
@@ -1030,7 +1033,10 @@ const SpeedTest = (function() {
                         else resolve();
                     };
                     const abort = () => wake(new DOMException('Aborted', 'AbortError'));
-                    const timer = setTimeout(() => wake(new Error('Timed out waiting for sustained load')), timeoutMs);
+                    const timer = setTimeout(() => {
+                        if (preferStartAfter !== null) wake(null, true);
+                        else wake(new Error('Timed out waiting for sustained load'));
+                    }, timeoutMs);
                     signal?.addEventListener('abort', abort);
                     waiters.add(wake);
                 });
@@ -1197,7 +1203,8 @@ const SpeedTest = (function() {
             bodyEvidence = await consumeMeasuredResponseBody(
                 response,
                 bytes,
-                measurementSelection.legacyFallback ? null : measurementSelection.downloadPayload
+                measurementSelection.legacyFallback ? null : measurementSelection.downloadPayload,
+                activity?.noteBytes
             );
         } finally {
             if (activity) activity.end(token);
@@ -1834,7 +1841,7 @@ const SpeedTest = (function() {
                     successful++;
                     completed++;
                     const callback = direction === 'download' ? callbacks.onDownloadProgress : callbacks.onUploadProgress;
-                    if (callback) callback(profileName, run + 1, profile.runs, sample, completed, totalRuns);
+                    if (callback) callback(profileName, run + 1, profile.runs, sample, completed, totalRuns, WINDOW_COUNT);
                 } catch (err) {
                     lastError = err;
                     console.error(`${direction} ${profileName} run ${run} failed:`, err);
@@ -1853,7 +1860,8 @@ const SpeedTest = (function() {
         count,
         activity,
         probeFunction = runLatencyProbe,
-        shouldStop = () => false
+        shouldStop = () => false,
+        deadline = null
     ) {
         const samples = [];
         const maxAttempts = count * 5;
@@ -1875,6 +1883,15 @@ const SpeedTest = (function() {
                 if (!overlapped) {
                     lastError = new Error('probe did not remain inside a continuous load interval');
                     results.discardedLatencySamples.push({ ...sample, discardReason: 'no-continuous-load-overlap', loadOverlapEvidence: { before, after } });
+                    // Reserve a final share of the remaining window for the last RTT.
+                    if (deadline !== null && attempt + 1 < maxAttempts) {
+                        const delay = (deadline - performance.now()) / (maxAttempts - attempt);
+                        if (delay > 0) {
+                            // Prefer the beginning of the next body. Continuous
+                            // traffic can still qualify when the delay expires.
+                            await activity.waitActive(delay, abortController?.signal, performance.now() + delay / 2);
+                        }
+                    }
                     continue;
                 }
 
@@ -1886,7 +1903,7 @@ const SpeedTest = (function() {
                 if (callbacks.onLatencyProgress) {
                     callbacks.onLatencyProgress(condition, samples.length, count, sample);
                 }
-                await sleep(25);
+                if (samples.length < count && attempt + 1 < maxAttempts) await sleep(25);
             } catch (err) {
                 if (err?.name === 'AbortError') throw err;
                 lastError = err;
@@ -1898,6 +1915,30 @@ const SpeedTest = (function() {
             throw new Error(`${condition} loaded latency produced ${samples.length}/${count} continuously-overlapped probes${lastError ? `: ${lastError.message}` : ''}`);
         }
         return samples;
+    }
+
+    // Previews never enter the measurement ledger. Schedule a paint only
+    // when bytes arrive, and coalesce the work from all concurrent flows.
+    function windowPreview(direction, plan, index, start, render) {
+        let bytes = 0;
+        let frame = null;
+        let last = start;
+        return {
+            add(count) {
+                bytes += count;
+                if (frame !== null || performance.now() - last < 80) return;
+                frame = requestAnimationFrame(() => {
+                    frame = null;
+                    last = performance.now();
+                    const elapsed = last - start;
+                    const fraction = Math.min(1, elapsed / plan.windowDurationMs);
+                    render(direction, bytes * 8 / elapsed / 1000, index + fraction, plan.windows);
+                });
+            },
+            close() {
+                if (frame !== null) cancelAnimationFrame(frame);
+            }
+        };
     }
 
     async function runThroughputWindow(direction, plan, windowIndex, withLoadedLatency) {
@@ -1922,13 +1963,15 @@ const SpeedTest = (function() {
         const workers = Array.from({ length: plan.concurrency }, (_, workerIndex) => (async () => {
             await startGate;
             let requestIndex = 0;
-            while (!stopRequested && !abortController?.signal.aborted) {
+            while (!stopRequested && !abortController?.signal.aborted && performance.now() < deadline) {
                 const runIndex = workerIndex * 1000000 + requestIndex++;
                 try {
                     const sample = direction === 'download'
                         ? await runDownload(plan.chunkBytes, profile, runIndex, direction, activity)
                         : await runUpload(plan.chunkBytes, profile, runIndex, direction, activity, uploadBodySource);
                     bytesTransferred += sample.sizeBytes;
+                    // Count upload receipts, never bytes just queued by fetch.
+                    if (direction === 'upload') activity.noteBytes?.(sample.sizeBytes);
                     transfers.push({ ...sample, workerIndex });
                     requestCount++;
                 } catch (err) {
@@ -1942,6 +1985,11 @@ const SpeedTest = (function() {
 
         if (withLoadedLatency) await warmLatencyConnection(direction);
         const windowStart = performance.now();
+        const deadline = windowStart + plan.windowDurationMs;
+        const preview = callbacks.onWindowProgress && typeof requestAnimationFrame === 'function'
+            ? windowPreview(direction, plan, windowIndex, windowStart, callbacks.onWindowProgress)
+            : null;
+        activity.noteBytes = preview?.add;
         releaseWorkers();
         let probes = [];
         let probeError = null;
@@ -1951,7 +1999,8 @@ const SpeedTest = (function() {
                 plan.loadedProbeCount,
                 activity,
                 runLatencyProbe,
-                () => stopRequested
+                () => stopRequested || performance.now() >= deadline,
+                deadline
             )
                 .then(value => { probes = value; })
                 .catch(err => { probeError = err; })
@@ -1960,10 +2009,14 @@ const SpeedTest = (function() {
         // The timer stops new worker requests and probe retries. Already
         // in-flight transfers drain and remain in the aggregate, but a gap-prone
         // probe loop cannot extend a nominal 1.5-second window indefinitely.
-        await sleep(plan.windowDurationMs);
+        await sleep(Math.max(0, Math.ceil(deadline - performance.now())));
         stopRequested = true;
         activity.stopWaiting();
-        await Promise.all([Promise.all(workers), probePromise]);
+        try {
+            await Promise.all([Promise.all(workers), probePromise]);
+        } finally {
+            preview?.close();
+        }
         const windowEnd = performance.now();
 
         if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -3380,6 +3433,7 @@ const SpeedTest = (function() {
             connectionReuseEvidence,
             selectWindowPlan,
             createLoadActivity,
+            windowPreview,
             createStreamingUploadBody,
             runLoadedLatencyProbes,
             runThroughputWindow,

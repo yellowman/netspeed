@@ -1001,63 +1001,16 @@ variables as documented in `HTTP_DEPLOYMENT.md` and
 
 ### 10.1 HTTP client configuration
 
-the client must use optimized TCP settings for high-speed transfers:
+The Go client keeps independent HTTP/1.1 connection pools for latency
+and bulk traffic. The metadata request primes the latency pool. The
+client can keep five idle ping connections and sixteen idle transfer
+connections per host. The negotiated server limit still applies.
 
-**buffer sizes:**
-```go
-const (
-    ReadBufferSize  = 4 * 1024 * 1024 // 4MB read buffer
-    WriteBufferSize = 4 * 1024 * 1024 // 4MB write buffer
-)
-```
-
-**TCP optimizations:**
-- `SetNoDelay(true)` - disable Nagle's algorithm for lower latency
-- `SetReadBuffer(4MB)` - large read buffer for high-speed downloads
-- `SetWriteBuffer(4MB)` - large write buffer for high-speed uploads
-
-**full configuration:**
-
-```go
-func newHTTPClient() *http.Client {
-    dialer := &net.Dialer{
-        Timeout:   30 * time.Second,
-        KeepAlive: 30 * time.Second,
-    }
-
-    return &http.Client{
-        Transport: &http.Transport{
-            DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-                conn, err := dialer.DialContext(ctx, network, addr)
-                if err != nil {
-                    return nil, err
-                }
-
-                // Set TCP options for high-speed transfers
-                if tcpConn, ok := conn.(*net.TCPConn); ok {
-                    tcpConn.SetNoDelay(true)                // Disable Nagle's algorithm
-                    tcpConn.SetReadBuffer(ReadBufferSize)   // 4MB read buffer
-                    tcpConn.SetWriteBuffer(WriteBufferSize) // 4MB write buffer
-                }
-
-                return conn, nil
-            },
-            MaxIdleConns:          100,
-            MaxIdleConnsPerHost:   100,
-            MaxConnsPerHost:       100,
-            IdleConnTimeout:       90 * time.Second,
-            DisableCompression:    true, // Important for accurate bandwidth measurement
-            ForceAttemptHTTP2:     true,
-            ReadBufferSize:        ReadBufferSize,
-            WriteBufferSize:       WriteBufferSize,
-            ResponseHeaderTimeout: 30 * time.Second,
-        },
-        Timeout: 30 * time.Second,
-    }
-}
-```
-
-these settings match the server configuration to ensure optimal throughput measurement on high-speed connections (1 Gbps+).
+Go uses its default TCP no-delay behavior and leaves socket buffer sizing
+to the operating system. The HTTP transfer transport uses 64 KiB read and
+32 KiB write buffers. Each upload can start sending its first block promptly.
+The latency pool uses Go's default HTTP buffers. Both pools disable compression
+and close idle connections at the end of a run.
 
 ### 10.2 WebRTC configuration (pion/webrtc)
 

@@ -109,6 +109,25 @@ async function testLoadedProbeStartsOnBodyArrival() {
     assert.equal(samples[0].loadOverlapped, true);
 }
 
+async function testReplacementPrefersFreshLoad() {
+    const activity = hooks.createLoadActivity();
+    const first = activity.begin();
+    let fired = false;
+    const next = activity.waitActive(2000, undefined, performance.now()).then(() => { fired = true; });
+    await Promise.resolve();
+    assert.equal(fired, false, 'existing partial body must not trigger the fresh-start event');
+    activity.end(first);
+    const second = activity.begin();
+    await next;
+    assert.equal(fired, true);
+    // Continuously active traffic may not emit another start.
+    await activity.waitActive(1, undefined, performance.now());
+    const pending = activity.waitActive(2000, undefined, performance.now());
+    activity.stopWaiting();
+    await assert.rejects(pending, /window ended/);
+    activity.end(second);
+}
+
 async function testLoadedProbeWaitCleanup() {
     const activity = hooks.createLoadActivity();
     const controller = new AbortController();
@@ -215,6 +234,41 @@ async function testTwoValidProbesAndAGapCannotPass() {
         assert.equal(calls, 3);
     } finally {
         activity.end(token);
+    }
+}
+
+function testWindowPreviewCoalescesAndCancels() {
+    const frames = new Map();
+    const rendered = [];
+    const schedule = global.requestAnimationFrame;
+    const cancel = global.cancelAnimationFrame;
+    try {
+        global.requestAnimationFrame = callback => frames.set(1, callback).size;
+        global.cancelAnimationFrame = handle => frames.delete(handle);
+        const plan = { windowDurationMs: 1500, windows: 3 };
+        const preview = hooks.windowPreview('download', plan, 1, performance.now() - 150,
+            (...args) => rendered.push(args));
+        preview.add(100000);
+        preview.add(200000);
+        assert.equal(rendered.length, 0);
+        assert.equal(frames.size, 1);
+        const paint = frames.get(1);
+        frames.clear();
+        paint();
+        const [[direction, rate, progress, total]] = rendered;
+        assert.equal(direction, 'download');
+        assert.equal(total, 3);
+        assert.ok(progress > 1 && progress < 2);
+        closeEnough(rate * (progress - 1) * plan.windowDurationMs * 1000 / 8, 300000, 0.01);
+        const next = hooks.windowPreview('upload', plan, 0, performance.now() - 150,
+            () => assert.fail('stale paint'));
+        next.add(1000);
+        assert.equal(frames.size, 1);
+        next.close();
+        assert.equal(frames.size, 0);
+    } finally {
+        global.requestAnimationFrame = schedule;
+        global.cancelAnimationFrame = cancel;
     }
 }
 
@@ -437,10 +491,12 @@ async function main() {
     await testStreamingUploadBodyIsExactAndBounded();
     await testLoadedProbeStartsOnBodyArrival();
     await testLoadedProbeWaitCleanup();
+    await testReplacementPrefersFreshLoad();
     await testLoadedProbeRejectsGapSpanningSample();
     await testLoadedProbeAcceptsQuorumWhenWindowStops();
     await testTwoValidProbesAndAGapCannotPass();
     await testWindowRepeatsOnlyBoundedRequests();
+    testWindowPreviewCoalescesAndCancels();
     await testFixedUploadBodyIsShared();
     await testPacketReportConsistencyAndDirectionalConfidence();
     await testSummaryAndConfidenceParity();

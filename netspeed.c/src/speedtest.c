@@ -52,6 +52,7 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t condition;
     bool started;
+    int64_t stop_at;
     atomic_bool stop;
 } window_control_t;
 
@@ -89,6 +90,7 @@ typedef struct {
     speedtest_t *test;
     char condition[16];
     int sequence;
+    int session_index;
     latency_sample_t sample;
     int error;
 } latency_task_t;
@@ -550,19 +552,27 @@ static int measure_upload_with_session(speedtest_t *test, http_session_t *sessio
     return error;
 }
 
+/* One owner per easy handle. curl_easy_reset preserves the connection
+ * cache so a new window does not restart DNS, TCP and TLS for every flow. */
+static http_session_t *reuse_session(speedtest_t *test, http_session_t *session)
+{
+    if (!session->easy) {
+        http_session_init(session, &test->http);
+    }
+    return session;
+}
+
 static void *latency_worker_main(void *opaque)
 {
     ns_progress("latency probes");
     latency_task_t *task = opaque;
-    http_session_t session;
-    http_session_init(&session, &task->test->http);
-    if (!session.easy) {
+    http_session_t *session = reuse_session(task->test, &task->test->probes[task->session_index]);
+    if (!session->easy) {
         task->error = ERR_MEMORY;
         return NULL;
     }
-    task->error = measure_latency_with_session(task->test, &session, task->condition,
+    task->error = measure_latency_with_session(task->test, session, task->condition,
                                                task->sequence, &task->sample);
-    http_session_cleanup(&session);
     return NULL;
 }
 
@@ -577,6 +587,7 @@ static int run_parallel_latency(speedtest_t *test, const char *condition, int st
     memset(created, 0, sizeof(created));
     for (int index = 0; index < count; index++) {
         tasks[index].test = test;
+        tasks[index].session_index = index;
         snprintf(tasks[index].condition, sizeof(tasks[index].condition), "%s", condition);
         tasks[index].sequence = start_sequence + index;
         if (pthread_create(&threads[index], NULL, latency_worker_main, &tasks[index]) != 0) {
@@ -601,15 +612,13 @@ static double quick_bandwidth_estimate(speedtest_t *test)
     if (test->results.meta.max_transfer_bytes < BASELINE_SMALL_BYTES) {
         return 0;
     }
-    http_session_t session;
-    http_session_init(&session, &test->http);
-    if (!session.easy) {
+    http_session_t *session = reuse_session(test, &test->transfers[0]);
+    if (!session->easy) {
         return 0;
     }
     throughput_sample_t sample;
-    int error = measure_download_with_session(test, &session, "estimate",
+    int error = measure_download_with_session(test, session, "estimate",
                                               BASELINE_SMALL_BYTES, 0, NULL, &sample);
-    http_session_cleanup(&session);
     return error == ERR_OK ? sample.mbps : 0;
 }
 
@@ -622,22 +631,20 @@ int speedtest_latency(speedtest_t *test, const char *condition, int count)
     latency_sample_t samples[LATENCY_PROBES_FULL];
     int sample_count = 0;
     int initial = count < INITIAL_PROBES ? count : INITIAL_PROBES;
-    http_session_t session;
-    http_session_init(&session, &test->http);
-    if (!session.easy) {
+    http_session_t *session = reuse_session(test, &test->probes[0]);
+    if (!session->easy) {
         set_error(test, "failed to initialize HTTP latency session");
         return ERR_MEMORY;
     }
     for (int index = 0; index < initial; index++) {
         latency_sample_t sample;
-        if (measure_latency_with_session(test, &session, condition, index, &sample) == ERR_OK) {
+        if (measure_latency_with_session(test, session, condition, index, &sample) == ERR_OK) {
             samples[sample_count++] = sample;
             if (test->on_progress) {
                 test->on_progress("latency", index + 1, count, sample.rtt_ms);
             }
         }
     }
-    http_session_cleanup(&session);
     if (sample_count == 0) {
         set_error(test, "%s latency test produced no valid samples", condition);
         return ERR_INCOMPLETE;
@@ -662,29 +669,28 @@ int speedtest_latency(speedtest_t *test, const char *condition, int count)
         if (batch_size < 1) {
             batch_size = 1;
         }
-        while (sample_count < count && !test_expired(test)) {
-            int batch = count - sample_count;
+        /* Bound failed batches too. A failed batch must not spin until the
+         * entire test deadline or duplicate sequence numbers. */
+        for (int seq = initial; seq < count && !test_expired(test); seq += batch_size) {
+            int batch = count - seq;
             if (batch > batch_size) {
                 batch = batch_size;
             }
-            int start_sequence = sample_count;
-            run_parallel_latency(test, condition, start_sequence, batch, samples, &sample_count);
+            run_parallel_latency(test, condition, seq, batch, samples, &sample_count);
             if (test->on_progress) {
                 test->on_progress("latency", sample_count, count, median);
             }
         }
     } else {
-        http_session_init(&session, &test->http);
-        for (int sequence = sample_count; sequence < count && !test_expired(test); sequence++) {
+        for (int sequence = initial; sequence < count && !test_expired(test); sequence++) {
             latency_sample_t sample;
-            if (measure_latency_with_session(test, &session, condition, sequence, &sample) == ERR_OK) {
+            if (measure_latency_with_session(test, session, condition, sequence, &sample) == ERR_OK) {
                 samples[sample_count++] = sample;
                 if (test->on_progress) {
                     test->on_progress("latency", sample_count, count, sample.rtt_ms);
                 }
             }
         }
-        http_session_cleanup(&session);
     }
     if (sample_count < required_successful_runs(count)) {
         set_error(test, "%s latency test produced %d/%d valid samples", condition, sample_count, count);
@@ -709,9 +715,8 @@ static int run_baseline(speedtest_t *test, const char *direction)
                   test->results.meta.max_transfer_bytes, direction);
         return ERR_PROTOCOL;
     }
-    http_session_t session;
-    http_session_init(&session, &test->http);
-    if (!session.easy) {
+    http_session_t *session = reuse_session(test, &test->transfers[0]);
+    if (!session->easy) {
         return ERR_MEMORY;
     }
     int completed = 0;
@@ -722,8 +727,8 @@ static int run_baseline(speedtest_t *test, const char *direction)
         for (int run = 0; run < BASELINE_RUNS && !test_expired(test); run++) {
             throughput_sample_t sample;
             int error = strcmp(direction, "download") == 0
-                            ? measure_download_with_session(test, &session, names[profile], sizes[profile], run, NULL, &sample)
-                            : measure_upload_with_session(test, &session, names[profile], sizes[profile], run, NULL, &sample);
+                            ? measure_download_with_session(test, session, names[profile], sizes[profile], run, NULL, &sample)
+                            : measure_upload_with_session(test, session, names[profile], sizes[profile], run, NULL, &sample);
             if (error != ERR_OK) {
                 continue;
             }
@@ -735,7 +740,6 @@ static int run_baseline(speedtest_t *test, const char *direction)
             }
         }
         if (valid_count < required_successful_runs(BASELINE_RUNS)) {
-            http_session_cleanup(&session);
             set_error(test, "%s baseline %s produced %d/%d valid samples",
                       direction, names[profile], valid_count, BASELINE_RUNS);
             return ERR_INCOMPLETE;
@@ -743,12 +747,10 @@ static int run_baseline(speedtest_t *test, const char *direction)
         for (int index = 0; index < valid_count; index++) {
             int error = append_throughput(test, &valid[index]);
             if (error != ERR_OK) {
-                http_session_cleanup(&session);
                 return error;
             }
         }
     }
-    http_session_cleanup(&session);
     return ERR_OK;
 }
 
@@ -776,7 +778,7 @@ static window_plan_t select_window_plan(double estimated_mbps, int64_t max_bytes
     }
     int concurrency = 1;
     if (estimated_mbps >= 10000) {
-        concurrency = 16;
+        concurrency = MAX_WINDOW_WORKERS;
     } else if (estimated_mbps >= 2000) {
         concurrency = 8;
     } else if (estimated_mbps >= 500) {
@@ -784,8 +786,14 @@ static window_plan_t select_window_plan(double estimated_mbps, int64_t max_bytes
     } else if (estimated_mbps >= 100) {
         concurrency = 2;
     }
-    /* Match the Go client: size the bounded chunk from the unconstrained plan,
-     * then reserve one advertised server slot for loaded-latency probes. */
+    /* Size the requests for the workers that will actually run. */
+    int ceiling = max_concurrency - 1;
+    if (ceiling < 1) {
+        ceiling = 1;
+    }
+    if (concurrency > ceiling) {
+        concurrency = ceiling;
+    }
     double target = estimated_mbps * 1000000.0 / 8.0 *
                     ((double)WINDOW_TARGET_MS / 1000.0) / (double)concurrency;
     int64_t chunk = (int64_t)ceil(target / 65536.0) * 65536LL;
@@ -797,13 +805,6 @@ static window_plan_t select_window_plan(double estimated_mbps, int64_t max_bytes
     }
     if (max_bytes > 0 && chunk > max_bytes) {
         chunk = max_bytes;
-    }
-    int ceiling = max_concurrency - 1;
-    if (ceiling < 1) {
-        ceiling = 1;
-    }
-    if (concurrency > ceiling) {
-        concurrency = ceiling;
     }
     window_plan_t plan = {
         .chunk_bytes = chunk,
@@ -902,9 +903,8 @@ static void *window_worker_main(void *opaque)
     }
     pthread_mutex_unlock(&worker->control->mutex);
 
-    http_session_t session;
-    http_session_init(&session, &worker->test->http);
-    if (!session.easy) {
+    http_session_t *session = reuse_session(worker->test, &worker->test->transfers[worker->worker_index]);
+    if (!session->easy) {
         aggregate_failure(worker->aggregate, "failed to initialize worker HTTP session");
         return NULL;
     }
@@ -917,10 +917,10 @@ static void *window_worker_main(void *opaque)
         int run = worker->worker_index * 1000000 + request_index++;
         throughput_sample_t sample;
         int error = strcmp(worker->direction, "download") == 0
-                        ? measure_download_with_session(worker->test, &session, profile,
+                        ? measure_download_with_session(worker->test, session, profile,
                                                         worker->plan.chunk_bytes, run,
                                                         &activity, &sample)
-                        : measure_upload_with_session(worker->test, &session, profile,
+                        : measure_upload_with_session(worker->test, session, profile,
                                                       worker->plan.chunk_bytes, run,
                                                       &activity, &sample);
         if (error == ERR_OK) {
@@ -934,21 +934,44 @@ static void *window_worker_main(void *opaque)
             }
         }
     }
-    http_session_cleanup(&session);
     return NULL;
+}
+
+/* After a gap, prefer a fresh active interval in the second half of
+ * the delay. A sustained transfer need not start again. The owner also
+ * signals this condition on stop, so the wait cannot extend the window. */
+static void probe_delay(loaded_probe_task_t *task, int64_t delay_ms, bool prefer_start)
+{
+    if (delay_ms <= 0) {
+        return;
+    }
+    load_activity_t *activity = task->activity;
+    int64_t earliest = timing_monotonic_ms() + delay_ms / 2;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (long)delay_ms * 1000000L;
+    until.tv_sec += until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    pthread_mutex_lock(&activity->mutex);
+    while (!atomic_load(&task->control->stop) &&
+           pthread_cond_timedwait(&activity->started, &activity->mutex, &until) == 0) {
+        if (prefer_start && activity->active > 0 && timing_monotonic_ms() >= earliest) {
+            break;
+        }
+    }
+    pthread_mutex_unlock(&activity->mutex);
 }
 
 static void *loaded_probe_main(void *opaque)
 {
     loaded_probe_task_t *task = opaque;
-    http_session_t session;
-    http_session_init(&session, &task->test->http);
-    if (!session.easy) {
+    http_session_t *session = reuse_session(task->test, &task->test->probes[0]);
+    if (!session->easy) {
         task->error = ERR_MEMORY;
         snprintf(task->error_message, sizeof(task->error_message), "%s", "failed to initialize loaded-latency session");
         return NULL;
     }
-    http_session_set_cancel(&session, &task->control->stop);
+    http_session_set_cancel(session, &task->control->stop);
     int max_attempts = task->count * 5;
     for (int attempt = 0; attempt < max_attempts && task->sample_count < task->count; attempt++) {
         if (atomic_load(&task->control->stop) || task->test->aborted) {
@@ -959,7 +982,7 @@ static void *loaded_probe_main(void *opaque)
             break;
         }
         latency_sample_t sample;
-        int error = measure_latency_with_session(task->test, &session, task->condition, attempt, &sample);
+        int error = measure_latency_with_session(task->test, session, task->condition, attempt, &sample);
         if (error != ERR_OK) {
             copy_error(task->test, task->error_message, sizeof(task->error_message));
             continue;
@@ -970,6 +993,10 @@ static void *loaded_probe_main(void *opaque)
         if (!overlap) {
             snprintf(task->error_message, sizeof(task->error_message), "%s",
                      "probe did not remain inside a continuous load interval");
+            if (attempt + 1 < max_attempts) {
+                int64_t left = task->control->stop_at - timing_monotonic_ms();
+                probe_delay(task, left / (max_attempts - attempt), true);
+            }
             continue;
         }
         sample.load_overlapped = true;
@@ -978,9 +1005,11 @@ static void *loaded_probe_main(void *opaque)
         if (task->test->on_progress) {
             task->test->on_progress("loaded-latency", task->sample_count, task->count, sample.rtt_ms);
         }
-        timing_sleep_ms(25);
+        if (task->sample_count < task->count && attempt + 1 < max_attempts) {
+            probe_delay(task, 25, false);
+        }
     }
-    http_session_cleanup(&session);
+    http_session_set_cancel(session, NULL);
     if (task->sample_count < required_successful_runs(task->count)) {
         task->error = ERR_INCOMPLETE;
         if (!task->error_message[0]) {
@@ -1008,8 +1037,8 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
     memset(&aggregate, 0, sizeof(aggregate));
     pthread_mutex_init(&aggregate.mutex, NULL);
 
-    pthread_t workers[16];
-    window_worker_t worker_args[16];
+    pthread_t workers[MAX_WINDOW_WORKERS];
+    window_worker_t worker_args[MAX_WINDOW_WORKERS];
     int worker_count = 0;
     for (int index = 0; index < plan.concurrency; index++) {
         worker_args[index] = (window_worker_t){
@@ -1046,6 +1075,11 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
 
     struct timespec window_start;
     timing_now(&window_start);
+    int64_t stop_at = (int64_t)window_start.tv_sec * 1000 +
+                      window_start.tv_nsec / 1000000 + plan.window_duration_ms;
+    int64_t deadline = (int64_t)test->deadline.tv_sec * 1000 +
+                       test->deadline.tv_nsec / 1000000;
+    control.stop_at = stop_at < deadline ? stop_at : deadline;
     pthread_mutex_lock(&control.mutex);
     control.started = true;
     pthread_cond_broadcast(&control.condition);
@@ -1067,12 +1101,8 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
         }
     }
 
-    int64_t stop_at = (int64_t)window_start.tv_sec * 1000 +
-                      window_start.tv_nsec / 1000000 + plan.window_duration_ms;
-    int64_t deadline = (int64_t)test->deadline.tv_sec * 1000 +
-                       test->deadline.tv_nsec / 1000000;
     if (!test->aborted && !atomic_load(&control.stop)) {
-        timing_event_wait(&test->wake, stop_at < deadline ? stop_at : deadline);
+        timing_event_wait(&test->wake, control.stop_at);
     }
     pthread_mutex_lock(&activity.mutex);
     atomic_store(&control.stop, true);
@@ -1185,17 +1215,16 @@ int speedtest_upload(speedtest_t *test)
 
 int speedtest_fetch_meta(speedtest_t *test)
 {
-    http_session_t session;
-    http_session_init(&session, &test->http);
-    if (!session.easy) {
+    http_session_t *session = reuse_session(test, &test->probes[0]);
+    if (!session->easy) {
         set_error(test, "failed to initialize metadata HTTP session");
         return ERR_MEMORY;
     }
     http_response_t response;
-    int error = http_get_json(&session, "/meta", META_BODY_LIMIT, &response);
+    int error = http_get_json(session, "/meta", META_BODY_LIMIT, &response);
     if (error != ERR_OK) {
-        set_error(test, "metadata request failed: %s", http_session_error(&session));
-    } else if ((error = validate_status(test, &session, &response, 200, "metadata request")) == ERR_OK &&
+        set_error(test, "metadata request failed: %s", http_session_error(session));
+    } else if ((error = validate_status(test, session, &response, 200, "metadata request")) == ERR_OK &&
                !content_type_prefix(response.content_type, "application/json")) {
         set_error(test, "metadata returned unexpected content type %s", response.content_type);
         error = ERR_PROTOCOL;
@@ -1205,7 +1234,6 @@ int speedtest_fetch_meta(speedtest_t *test)
         error = ERR_PARSE;
     }
     http_response_free(&response);
-    http_session_cleanup(&session);
     if (error != ERR_OK) {
         return error;
     }
@@ -1313,6 +1341,12 @@ void speedtest_cleanup(speedtest_t *test)
         pthread_mutex_lock(&test->websocket_latency_mutex);
         websocket_ping_session_cleanup(&test->websocket_latency);
         pthread_mutex_unlock(&test->websocket_latency_mutex);
+        for (int index = 0; index < LATENCY_BATCH_SIZE; index++) {
+            http_session_cleanup(&test->probes[index]);
+        }
+        for (int index = 0; index < MAX_WINDOW_WORKERS; index++) {
+            http_session_cleanup(&test->transfers[index]);
+        }
         pthread_mutex_destroy(&test->websocket_latency_mutex);
         pthread_mutex_destroy(&test->error_mutex);
         timing_event_close(&test->wake);

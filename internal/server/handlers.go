@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -159,8 +160,9 @@ func (s *Server) handleWebSocketPing(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, options measurementhttp.DownloadOptions, measurement string) {
 	start := time.Now()
-	measID := r.URL.Query().Get("measId")
-	condition := r.URL.Query().Get("during")
+	query := r.URL.Query()
+	measID := query.Get("measId")
+	condition := query.Get("during")
 
 	measurementhttp.SetResponseHeaders(w.Header(), measurement)
 	clientMeta := s.metaProvider.MetaFor(r)
@@ -189,6 +191,15 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, options m
 	}
 
 	if options.Bytes == 0 {
+		// A fixed-length ping is complete at the headers. Do not put a
+		// potentially blocking log write on the measured round trip.
+		if options.Framing == measurementhttp.FramingFixed {
+			if err := measurementhttp.Flush(w); err != nil {
+				log.Printf("Latency response write error: client=%s measId=%s error=%v", clientIP, measID, err)
+				return
+			}
+		}
+		release()
 		latencyMS := float64(time.Since(start).Microseconds()) / 1000.0
 		if condition != "" {
 			log.Printf("Latency probe: client=%s measId=%s condition=%s latency=%.3fms",
@@ -315,25 +326,37 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	speedMbps := calculateSpeedMbps(n, readDuration)
-	log.Printf("Upload: client=%s measId=%s bytes=%d readDuration=%s speed=%s",
-		clientIP, measID, n, readDuration, formatSpeed(speedMbps))
-
 	receipt := protocol.UploadReceipt{
 		OK:               true,
 		AcceptedBytes:    n,
 		ServerDurationNS: readDuration.Nanoseconds(),
 	}
 
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		s.metrics.internalFailures.Add(1)
+		http.Error(w, "cannot encode upload receipt", http.StatusInternalServerError)
+		return
+	}
+	data = append(data, '\n')
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Netspeed-Accepted-Bytes", strconv.FormatInt(n, 10))
 	w.Header().Set("X-Netspeed-Upload-Duration-Ns", strconv.FormatInt(readDuration.Nanoseconds(), 10))
 	s.setServerTiming(w, requestStart)
 	w.WriteHeader(http.StatusOK)
-	if err := writeTURNCompatibilityJSON(w, receipt); err != nil {
+	if _, err = w.Write(data); err == nil {
+		err = measurementhttp.Flush(w)
+	}
+	release()
+	if err != nil {
 		s.metrics.internalFailures.Add(1)
 		log.Printf("Upload receipt write error: client=%s measId=%s error=%v", clientIP, measID, err)
+		return
 	}
+	speedMbps := calculateSpeedMbps(n, readDuration)
+	log.Printf("Upload: client=%s measId=%s bytes=%d readDuration=%s speed=%s",
+		clientIP, measID, n, readDuration, formatSpeed(speedMbps))
 }
 
 // handleLocations handles GET /locations - returns list of test locations.

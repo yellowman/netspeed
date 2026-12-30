@@ -199,6 +199,39 @@ func TestNegotiatedDownloadAndUploadVerifyTransportContract(t *testing.T) {
 	}
 }
 
+func TestTransferCannotBorrowWarmPingConnection(t *testing.T) {
+	peers := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peers <- r.RemoteAddr
+		measurementhttp.SetResponseHeaders(w.Header(), "latency")
+		w.Header().Set("Content-Length", "0")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	client := New(Config{ServerURL: server.URL})
+	client.measurementTransport = selectedClientTransport(t)
+	for i, phase := range []string{"unloaded", "download"} {
+		if i == 1 {
+			resp, err := client.transferClient.Get(server.URL + "/load")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		}
+		sample, err := client.measureLatencySample(t.Context(), phase, i)
+		if err != nil || !sample.ConnectionReused {
+			t.Fatalf("%s ping: %+v, %v", phase, sample, err)
+		}
+	}
+	if len(peers) != 4 {
+		t.Fatalf("got %d requests, want warmup, ping, transfer, ping", len(peers))
+	}
+	warm, first, load, last := <-peers, <-peers, <-peers, <-peers
+	if first != warm || last != warm || load == warm {
+		t.Fatalf("warm=%s first=%s load=%s last=%s", warm, first, load, last)
+	}
+}
+
 func TestWarmLatencyRetriesColdConnectionAndLabelsSample(t *testing.T) {
 	selection := selectedClientTransport(t)
 	var requests atomic.Int64

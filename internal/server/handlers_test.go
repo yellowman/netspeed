@@ -315,10 +315,27 @@ func TestHandleDownRejectsInvalidDiscriminator(t *testing.T) {
 	}
 }
 
+func TestUploadReceiptFlushedWithExactLength(t *testing.T) {
+	s := measurementTestServer(1024)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/__up?bytes=4", strings.NewReader("data"))
+	s.handleUp(rec, req)
+	if rec.Code != http.StatusOK || !rec.Flushed || rec.Result().Header.Get("Content-Length") != strconv.Itoa(rec.Body.Len()) {
+		t.Fatalf("status=%d flushed=%v length=%s body=%s", rec.Code, rec.Flushed, rec.Header().Get("Content-Length"), rec.Body)
+	}
+	var receipt protocol.UploadReceipt
+	if err := json.Unmarshal(rec.Body.Bytes(), &receipt); err != nil || !receipt.OK || receipt.AcceptedBytes != 4 {
+		t.Fatalf("bad receipt %s: %v", rec.Body, err)
+	}
+}
+
 func TestHandlePingReturnsZeroPayloadWithMeasurementControls(t *testing.T) {
 	s := measurementTestServer(1024)
 	recorder := httptest.NewRecorder()
 	s.handlePing(recorder, httptest.NewRequest(http.MethodGet, "/__ping?during=download&seq=1", nil))
+	if !recorder.Flushed {
+		t.Fatal("ping headers still buffered on return")
+	}
 	if recorder.Code != http.StatusOK || recorder.Body.Len() != 0 {
 		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
 	}

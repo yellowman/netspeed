@@ -63,11 +63,12 @@ type Config struct {
 	OnProgress         func(stage string, current, total int, value float64)
 }
 
-// Buffer sizes for high-speed connections
 const (
-	ReadBufferSize            = 4 * 1024 * 1024 // 4MB read buffer
-	WriteBufferSize           = 4 * 1024 * 1024 // 4MB write buffer
-	legacyMaxTransferBytes    = 100_000_000     // conservative cap for older /meta responses
+	// HTTP staging buffers are independent of the OS TCP window. Keep
+	// writes small enough to forward the first upload block immediately.
+	ReadBufferSize            = 64 << 10
+	WriteBufferSize           = 32 << 10
+	legacyMaxTransferBytes    = 100_000_000 // conservative cap for older /meta responses
 	maxMeasurementErrorBytes  = 4 * 1024
 	maxMetaBodyBytes          = 1 * 1024 * 1024
 	maxUploadReceiptBodyBytes = 64 * 1024
@@ -99,6 +100,7 @@ const (
 type Client struct {
 	cfg                             Config
 	httpClient                      *http.Client
+	transferClient                  *http.Client
 	maxTransferBytes                int64
 	uploadReceiptVersion            int
 	packetLossFrameVersion          int
@@ -116,46 +118,29 @@ func (c *Client) closeWebSocketLatency() {
 
 // New creates a new speed test client.
 func New(cfg Config) *Client {
-	// Custom dialer with TCP optimizations
-	dialer := &net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
+	// Metadata opens the first ping connection. Keep that pool warm and
+	// separate so a transfer cannot take the connection just before a ping.
+	// Leave socket buffer growth to TCP and avoid buffering megabytes of
+	// request data in user space before the first write reaches the wire.
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	probes := &http.Transport{
+		DialContext:           dialer.DialContext,
+		MaxIdleConnsPerHost:   5,
+		IdleConnTimeout:       90 * time.Second,
+		DisableCompression:    true,
+		ResponseHeaderTimeout: 30 * time.Second,
 	}
-
+	transfers := probes.Clone()
+	transfers.MaxIdleConnsPerHost = 16
+	transfers.ReadBufferSize = ReadBufferSize
+	transfers.WriteBufferSize = WriteBufferSize
 	return &Client{
 		cfg:                             cfg,
 		maxTransferBytes:                legacyMaxTransferBytes,
 		maxConcurrentTransfersPerClient: 24,
 		measurementTransport:            measurementhttp.LegacySelection(),
-		httpClient: &http.Client{
-			Transport: &http.Transport{
-				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					conn, err := dialer.DialContext(ctx, network, addr)
-					if err != nil {
-						return nil, err
-					}
-
-					// Set TCP options for high-speed transfers
-					if tcpConn, ok := conn.(*net.TCPConn); ok {
-						tcpConn.SetNoDelay(true)                // Disable Nagle's algorithm
-						tcpConn.SetReadBuffer(ReadBufferSize)   // 4MB read buffer
-						tcpConn.SetWriteBuffer(WriteBufferSize) // 4MB write buffer
-					}
-
-					return conn, nil
-				},
-				MaxIdleConns:          100,
-				MaxIdleConnsPerHost:   100,
-				MaxConnsPerHost:       100,
-				IdleConnTimeout:       90 * time.Second,
-				DisableCompression:    true,  // Important for accurate bandwidth measurement
-				ForceAttemptHTTP2:     false, // Use HTTP/1.1 like python-requests
-				ReadBufferSize:        ReadBufferSize,
-				WriteBufferSize:       WriteBufferSize,
-				ResponseHeaderTimeout: 30 * time.Second,
-			},
-			Timeout: 120 * time.Second, // Allow for large transfers
-		},
+		httpClient:                      &http.Client{Transport: probes, Timeout: 120 * time.Second},
+		transferClient:                  &http.Client{Transport: transfers, Timeout: 120 * time.Second},
 	}
 }
 
@@ -172,6 +157,9 @@ func (c *Client) Run(ctx context.Context) (*Results, error) {
 		StartTime: time.Now(),
 		ServerURL: c.cfg.ServerURL,
 	}
+
+	defer c.httpClient.CloseIdleConnections()
+	defer c.transferClient.CloseIdleConnections()
 
 	// Fetch metadata
 	meta, err := c.fetchMeta(ctx)
@@ -639,7 +627,7 @@ func profilesWithinLimit(profiles []profile, maxBytes int64) []profile {
 // selectWindowPlan maps the baseline estimate to bounded request chunks and
 // parallel flows. Increasing link rates increase concurrency, never a single
 // allocation or request beyond maxWindowChunkBytes.
-func selectWindowPlan(estimatedMbps float64, maxBytes int64, quick bool) windowPlan {
+func (c *Client) selectWindowPlan(estimatedMbps float64) windowPlan {
 	_netspeedProgress := nsBeginProgress("sustained measurement window")
 	defer _netspeedProgress.Done("complete")
 	if estimatedMbps <= 0 || math.IsNaN(estimatedMbps) || math.IsInf(estimatedMbps, 0) {
@@ -658,6 +646,9 @@ func selectWindowPlan(estimatedMbps float64, maxBytes int64, quick bool) windowP
 		concurrency = 2
 	}
 
+	// Use the actual flow count. A two-slot server leaves one worker
+	// even when a fast baseline would otherwise select sixteen.
+	concurrency = c.clampLoadConcurrency(concurrency)
 	target := estimatedMbps * 1e6 / 8 * targetRequestDuration.Seconds() / float64(concurrency)
 	chunkBytes := int64(math.Ceil(target/65536.0) * 65536)
 	if chunkBytes < minWindowChunkBytes {
@@ -666,8 +657,8 @@ func selectWindowPlan(estimatedMbps float64, maxBytes int64, quick bool) windowP
 	if chunkBytes > maxWindowChunkBytes {
 		chunkBytes = maxWindowChunkBytes
 	}
-	if maxBytes > 0 && chunkBytes > maxBytes {
-		chunkBytes = maxBytes
+	if c.maxTransferBytes > 0 && chunkBytes > c.maxTransferBytes {
+		chunkBytes = c.maxTransferBytes
 	}
 
 	plan := windowPlan{
@@ -678,7 +669,7 @@ func selectWindowPlan(estimatedMbps float64, maxBytes int64, quick bool) windowP
 		LoadedWindow:     1,
 		LoadedProbeCount: 5,
 	}
-	if quick {
+	if c.cfg.Quick {
 		plan.WindowDuration = quickWindowDuration
 		plan.Windows = 1
 		plan.LoadedWindow = 0
@@ -736,6 +727,38 @@ func (activity *loadActivity) snapshot() loadActivitySnapshot {
 	return loadActivitySnapshot{active: activity.active, gapGeneration: activity.gapGeneration}
 }
 
+// The caller holds mu. Subscribe even when an earlier body is active.
+// A new begin closes the channel without ever waiting on a probe.
+func (activity *loadActivity) nextStartLocked() <-chan struct{} {
+	if activity.started == nil {
+		activity.started = make(chan struct{})
+	}
+	return activity.started
+}
+
+// After a gap, use the second half of this time slot to catch a fresh
+// body. A continuous stream may not have another start, so it can still
+// be probed at the end of the slot. Never pause a transfer for latency.
+func (activity *loadActivity) waitReplacement(ctx context.Context, slot time.Duration) {
+	if slot <= 0 {
+		return
+	}
+	end := time.Now().Add(slot)
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(slot / 2):
+	}
+	activity.mu.Lock()
+	started := activity.nextStartLocked()
+	activity.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-started:
+	case <-time.After(time.Until(end)):
+	}
+}
+
 func (activity *loadActivity) waitActive(ctx context.Context, timeout time.Duration) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
@@ -746,10 +769,7 @@ func (activity *loadActivity) waitActive(ctx context.Context, timeout time.Durat
 			activity.mu.Unlock()
 			return ctx.Err()
 		}
-		if activity.started == nil {
-			activity.started = make(chan struct{})
-		}
-		started := activity.started
+		started := activity.nextStartLocked()
 		activity.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -799,8 +819,7 @@ func (c *Client) runDownloadTests(ctx context.Context) ([]ThroughputSample, []La
 	if err != nil {
 		return nil, nil, err
 	}
-	plan := selectWindowPlan(medianProfileSpeed(baseline, "1MB"), c.maxTransferBytes, c.cfg.Quick)
-	plan.Concurrency = c.clampLoadConcurrency(plan.Concurrency)
+	plan := c.selectWindowPlan(medianProfileSpeed(baseline, "1MB"))
 	windows, loaded, err := c.runSustainedWindows(ctx, "download", plan)
 	if err != nil {
 		return nil, nil, err
@@ -820,8 +839,7 @@ func (c *Client) runUploadTests(ctx context.Context) ([]ThroughputSample, []Late
 	if err != nil {
 		return nil, nil, err
 	}
-	plan := selectWindowPlan(medianProfileSpeed(baseline, "1MB"), c.maxTransferBytes, c.cfg.Quick)
-	plan.Concurrency = c.clampLoadConcurrency(plan.Concurrency)
+	plan := c.selectWindowPlan(medianProfileSpeed(baseline, "1MB"))
 	windows, loaded, err := c.runSustainedWindows(ctx, "upload", plan)
 	if err != nil {
 		return nil, nil, err
@@ -934,7 +952,7 @@ func (c *Client) runThroughputWindow(
 	activity := &loadActivity{}
 	aggregate := &windowAggregate{}
 	startGate := make(chan struct{})
-	stop := make(chan struct{})
+	var stop <-chan struct{} // published to workers by closing startGate
 	var workers sync.WaitGroup
 
 	for workerIndex := 0; workerIndex < plan.Concurrency; workerIndex++ {
@@ -945,8 +963,6 @@ func (c *Client) runThroughputWindow(
 			requestIndex := 0
 			for {
 				select {
-				case <-ctx.Done():
-					return
 				case <-stop:
 					return
 				default:
@@ -965,8 +981,6 @@ func (c *Client) runThroughputWindow(
 				if err != nil {
 					aggregate.failure(err)
 					select {
-					case <-ctx.Done():
-						return
 					case <-stop:
 						return
 					case <-time.After(10 * time.Millisecond):
@@ -978,63 +992,24 @@ func (c *Client) runThroughputWindow(
 		}(workerIndex)
 	}
 
+	// Share one deadline between the probe scheduler and the workers.
+	// In-flight transfers use the parent context so they can still drain.
 	windowStart := measurementclock.Now()
+	windowCtx, cancel := context.WithTimeout(ctx, plan.WindowDuration)
+	defer cancel()
+	stop = windowCtx.Done()
 	close(startGate)
 
-	timer := time.NewTimer(plan.WindowDuration)
-	defer timer.Stop()
-	probeContext, cancelProbes := context.WithCancel(ctx)
-	defer cancelProbes()
-	var stopOnce sync.Once
-	stopWorkers := func() {
-		stopOnce.Do(func() { close(stop) })
-	}
-
-	timerDone := false
-	probeDone := !withLoadedLatency
 	var probes []LatencySample
 	var probeErr error
-	probeResult := make(chan struct {
-		samples []LatencySample
-		err     error
-	}, 1)
 	if withLoadedLatency {
-		go func() {
-			samples, err := c.runLoadedLatencyProbes(probeContext, direction, plan.LoadedProbeCount, activity)
-			probeResult <- struct {
-				samples []LatencySample
-				err     error
-			}{samples: samples, err: err}
-		}()
+		probes, probeErr = c.runLoadedLatencyProbes(windowCtx, direction, plan.LoadedProbeCount, activity)
 	}
-
-	for !timerDone || !probeDone {
-		select {
-		case <-ctx.Done():
-			stopWorkers()
-			cancelProbes()
-			workers.Wait()
-			if !probeDone {
-				probes = (<-probeResult).samples
-			}
-			return ThroughputSample{}, probes, ctx.Err()
-		case <-timer.C:
-			timerDone = true
-			// The configured duration is a stop deadline, not permission for
-			// latency retries to extend the load window indefinitely. Existing
-			// requests drain and remain in the aggregate; no new request begins.
-			stopWorkers()
-			cancelProbes()
-		case result := <-probeResult:
-			probes = result.samples
-			probeErr = result.err
-			probeDone = true
-		}
-	}
-
-	stopWorkers()
 	workers.Wait()
 	windowEnd := measurementclock.Now()
+	if err := ctx.Err(); err != nil {
+		return ThroughputSample{}, probes, err
+	}
 	bytesTransferred, requestCount, lastErr := aggregate.snapshot()
 	if bytesTransferred <= 0 || requestCount == 0 {
 		if lastErr == nil {
@@ -1076,6 +1051,7 @@ func (c *Client) runLoadedLatencyProbes(ctx context.Context, condition string, c
 	samples := make([]LatencySample, 0, count)
 	maxAttempts := count * 5
 	var lastErr error
+	var sent, gaps int
 
 	for attempt := 0; attempt < maxAttempts && len(samples) < count; attempt++ {
 		if ctx.Err() != nil {
@@ -1093,6 +1069,7 @@ func (c *Client) runLoadedLatencyProbes(ctx context.Context, condition string, c
 		if before.active <= 0 {
 			continue
 		}
+		sent++
 		startedAt := measurementclock.Now()
 		probe, err := c.measureLatency(ctx, condition, attempt)
 		endedAt := measurementclock.Now()
@@ -1106,7 +1083,15 @@ func (c *Client) runLoadedLatencyProbes(ctx context.Context, condition string, c
 		after := activity.snapshot()
 		overlapped := before.active > 0 && after.active > 0 && before.gapGeneration == after.gapGeneration
 		if !overlapped {
+			gaps++
 			lastErr = fmt.Errorf("probe did not remain inside a continuous load interval")
+			// A burst of short bodies can consume every attempt in a few
+			// milliseconds. Space replacements over the time left, reserving
+			// one share of the window for the last round trip.
+			if deadline, ok := ctx.Deadline(); ok && attempt+1 < maxAttempts {
+				delay := time.Until(deadline) / time.Duration(maxAttempts-attempt)
+				activity.waitReplacement(ctx, delay)
+			}
 			continue
 		}
 
@@ -1130,10 +1115,12 @@ func (c *Client) runLoadedLatencyProbes(ctx context.Context, condition string, c
 		if c.cfg.OnProgress != nil {
 			c.cfg.OnProgress("loaded-latency", len(samples), count, float64(probe.RTT.Microseconds())/1000)
 		}
-		select {
-		case <-ctx.Done():
-			lastErr = ctx.Err()
-		case <-time.After(25 * time.Millisecond):
+		if len(samples) < count && attempt+1 < maxAttempts {
+			select {
+			case <-ctx.Done():
+				lastErr = ctx.Err()
+			case <-time.After(25 * time.Millisecond):
+			}
 		}
 	}
 
@@ -1141,8 +1128,8 @@ func (c *Client) runLoadedLatencyProbes(ctx context.Context, condition string, c
 		if lastErr == nil {
 			lastErr = fmt.Errorf("insufficient overlapping probes")
 		}
-		return samples, fmt.Errorf("%s loaded latency produced %d/%d continuously-overlapped probes: %w",
-			condition, len(samples), count, lastErr)
+		return samples, fmt.Errorf("%s loaded latency produced %d/%d continuously-overlapped probes (%d sent, %d crossed a gap): %w",
+			condition, len(samples), count, sent, gaps, lastErr)
 	}
 	return samples, nil
 }
@@ -1184,7 +1171,7 @@ func (c *Client) measureDownloadTracked(
 	c.setMeasurementRequestHeaders(req)
 
 	requestStart := measurementclock.Now()
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.transferClient.Do(req)
 	if err != nil {
 		return ThroughputSample{}, err
 	}
@@ -1406,7 +1393,7 @@ func (c *Client) measureUploadTracked(
 	req.Header.Set("Content-Encoding", c.measurementTransport.UploadEncoding)
 	req.ContentLength = numBytes
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.transferClient.Do(req)
 	if err != nil {
 		return ThroughputSample{}, err
 	}

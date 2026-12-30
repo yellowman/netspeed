@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -89,7 +90,9 @@ func TestContainsTURNURL(t *testing.T) {
 }
 
 func TestSelectWindowPlanBoundsMemoryAndScalesWithConcurrency(t *testing.T) {
-	plan := selectWindowPlan(1_000_000, 1<<30, false)
+	c := New(Config{})
+	c.maxTransferBytes = 1 << 30
+	plan := c.selectWindowPlan(1_000_000)
 	if plan.Concurrency != 16 {
 		t.Fatalf("concurrency = %d; want 16 at extreme estimated rate", plan.Concurrency)
 	}
@@ -100,7 +103,14 @@ func TestSelectWindowPlanBoundsMemoryAndScalesWithConcurrency(t *testing.T) {
 		t.Fatalf("full plan = %#v; want three windows with loaded probes in the middle", plan)
 	}
 
-	limited := selectWindowPlan(1_000_000, 750_000, true)
+	c.maxConcurrentTransfersPerClient = 2
+	single := c.selectWindowPlan(512)
+	if single.Concurrency != 1 || single.ChunkBytes != 245*65536 {
+		t.Fatalf("one active worker at 512 Mbps needs 250ms of data: %+v", single)
+	}
+	c.maxTransferBytes = 750_000
+	c.cfg.Quick = true
+	limited := c.selectWindowPlan(1_000_000)
 	if limited.ChunkBytes != 750_000 {
 		t.Fatalf("limited chunk = %d; want server cap 750000", limited.ChunkBytes)
 	}
@@ -234,6 +244,112 @@ func TestRunLoadedLatencyProbesRejectsProbeAcrossLoadGap(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("loaded latency probe test timed out")
+	}
+}
+
+type pingTransport func(*http.Request) (*http.Response, error)
+
+func (ping pingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return ping(req)
+}
+
+func warmPingResponse() *http.Response {
+	h := make(http.Header)
+	h.Set("Cache-Control", "no-store, no-transform")
+	h.Set("X-Accel-Buffering", "no")
+	h.Set("X-Netspeed-Measurement", "latency")
+	return &http.Response{StatusCode: http.StatusOK, Header: h, Body: http.NoBody}
+}
+
+func TestLoadedProbesAlignWithShortDownloadBodies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := New(Config{Quick: true, ServerURL: "http://test.invalid"})
+		c.measurementTransport = selectedClientTransport(t)
+		ctx, cancel := context.WithTimeout(context.Background(), quickWindowDuration)
+		done := make(chan struct{})
+		defer func() { cancel(); <-done }()
+		activity := &loadActivity{}
+		// 12 ms of load, 1 ms empty. An 11 ms probe must start in
+		// the first millisecond to qualify. The reader never waits.
+		go func() {
+			defer close(done)
+			for ctx.Err() == nil {
+				activity.begin()
+				time.Sleep(12 * time.Millisecond)
+				activity.end()
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		var launches []time.Duration
+		start := time.Now()
+		c.httpClient.Transport = pingTransport(func(req *http.Request) (*http.Response, error) {
+			launches = append(launches, time.Since(start))
+			trace := httptrace.ContextClientTrace(req.Context())
+			trace.GotConn(httptrace.GotConnInfo{Reused: true})
+			trace.WroteRequest(httptrace.WroteRequestInfo{})
+			time.Sleep(11 * time.Millisecond)
+			trace.GotFirstResponseByte()
+			return warmPingResponse(), nil
+		})
+		samples, err := c.runLoadedLatencyProbes(ctx, "download", 3, activity)
+		if err != nil || len(samples) != 3 || len(launches) > 15 || time.Since(start) > quickWindowDuration {
+			t.Fatalf("got %d/3: %v, launches %v", len(samples), err, launches)
+		}
+	})
+}
+
+func TestLoadedHTTPProbesSurviveEarlyDownloadGaps(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		gapsUntil time.Duration
+		want      int
+	}{
+		{"early gaps", 200 * time.Millisecond, 3},
+		{"persistent gaps", time.Second, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := New(Config{Quick: true, ServerURL: "http://test.invalid"})
+				c.measurementTransport = selectedClientTransport(t)
+				activity := &loadActivity{}
+				activity.begin()
+				defer activity.end()
+				start := time.Now()
+				requests := 0
+				c.httpClient.Transport = pingTransport(func(req *http.Request) (*http.Response, error) {
+					requests++
+					trace := httptrace.ContextClientTrace(req.Context())
+					trace.GotConn(httptrace.GotConnInfo{Reused: true})
+					trace.WroteRequest(httptrace.WroteRequestInfo{})
+					time.Sleep(time.Millisecond)
+					if requests > 1 && time.Since(start) < tc.gapsUntil {
+						// A short body drains and the next one starts before
+						// the ping returns. Both snapshots still read active.
+						activity.end()
+						activity.begin()
+					}
+					trace.GotFirstResponseByte()
+					return warmPingResponse(), nil
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), quickWindowDuration)
+				defer cancel()
+				samples, err := c.runLoadedLatencyProbes(ctx, "download", 3, activity)
+				if len(samples) != tc.want || (err != nil) != (tc.want < 2) {
+					t.Fatalf("%d requests in %v: got %d accepted, want %d (err %v)", requests, time.Since(start), len(samples), tc.want, err)
+				}
+				if requests > 15 || time.Since(start) > quickWindowDuration {
+					t.Fatalf("exceeded budget: %d requests in %v", requests, time.Since(start))
+				}
+				if len(samples) > 1 && time.Since(start) < tc.gapsUntil {
+					t.Fatal("accepted a probe while every response crossed a gap")
+				}
+				for _, s := range samples {
+					if !s.LoadOverlapped || !s.ConnectionReused || s.RTT <= 0 {
+						t.Fatalf("unexpected accepted probe: %+v", s)
+					}
+				}
+			})
+		})
 	}
 }
 

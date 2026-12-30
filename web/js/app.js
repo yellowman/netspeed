@@ -346,6 +346,13 @@
             onMetaReceived: handleMetaReceived,
             onDownloadProgress: handleDownloadProgress,
             onUploadProgress: handleUploadProgress,
+            onWindowProgress(direction, mbps, completed, windows) {
+                if (!state.isRunning || state.currentStage !== direction) return;
+                updateHeroValue(direction, mbps);
+                if (elements.progressFill) {
+                    elements.progressFill.style.width = `${100 * (1 + completed) / (1 + windows)}%`;
+                }
+            },
             onLatencyProgress: handleLatencyProgress,
             onPacketLossProgress: handlePacketLossProgress,
             onComplete: handleComplete,
@@ -633,8 +640,8 @@
 
         // A relay session has a fixed lifetime and a timed packet sequence.
         if (stage === 'packet-loss') elements.pauseButton.disabled = true;
-        // Reset the progress bar when packet-loss testing starts.
-        if (elements.progressFill && stage === 'packet-loss') {
+        // Begin each timed stage with an empty bar.
+        if (elements.progressFill && ['download', 'upload', 'packet-loss'].includes(stage)) {
             elements.progressFill.style.width = '0%';
         }
     }
@@ -651,12 +658,12 @@
     /**
      * Handle download progress
      */
-    function handleDownloadProgress(profile, run, totalRuns, sample, totalComplete, totalExpected) {
+    function handleDownloadProgress(profile, run, totalRuns, sample, totalComplete, totalExpected, baselineWindows) {
         state.downloadSamples.push(sample);
         recordTransferEvent(sample);
 
         // Update hero value with latest reading
-        const avgSpeed = calculateAverageSpeed(state.downloadSamples);
+        const avgSpeed = sample.sampleKind === 'window' ? sample.mbps : calculateAverageSpeed(state.downloadSamples);
         updateHeroValue('download', avgSpeed);
 
         // Update sparkline
@@ -666,18 +673,18 @@
         updateTestGrid('download', profile, run, totalRuns, sample);
 
         // Update progress
-        updateProgress(totalComplete, totalExpected, 'download');
+        updateProgress(totalComplete, totalExpected, 'download', baselineWindows);
     }
 
     /**
      * Handle upload progress
      */
-    function handleUploadProgress(profile, run, totalRuns, sample, totalComplete, totalExpected) {
+    function handleUploadProgress(profile, run, totalRuns, sample, totalComplete, totalExpected, baselineWindows) {
         state.uploadSamples.push(sample);
         recordTransferEvent(sample);
 
         // Update hero value with latest reading
-        const avgSpeed = calculateAverageSpeed(state.uploadSamples);
+        const avgSpeed = sample.sampleKind === 'window' ? sample.mbps : calculateAverageSpeed(state.uploadSamples);
         updateHeroValue('upload', avgSpeed);
 
         // Update sparkline
@@ -687,7 +694,7 @@
         updateTestGrid('upload', profile, run, totalRuns, sample);
 
         // Update progress
-        updateProgress(totalComplete, totalExpected, 'upload');
+        updateProgress(totalComplete, totalExpected, 'upload', baselineWindows);
     }
 
     /**
@@ -1561,10 +1568,13 @@
     /**
      * Update progress indicator
      */
-    function updateProgress(current, total, direction) {
+    function updateProgress(current, total, direction, baselineWindows) {
         if (elements.progressFill) {
-            const percent = (current / total) * 100;
-            elements.progressFill.style.width = `${percent}%`;
+            // Calibration occupies one segment, followed by one per window.
+            const fraction = baselineWindows
+                ? (current / total) / (1 + baselineWindows)
+                : (current + 1) / (total + 1);
+            elements.progressFill.style.width = `${100 * fraction}%`;
         }
 
         if (elements.progressStatus) {

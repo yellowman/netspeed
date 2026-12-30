@@ -12,9 +12,14 @@
 
 typedef void (*progress_fn)(const char *stage, int current, int total, double value);
 
+#define MAX_WINDOW_WORKERS 16
+
 typedef struct speedtest {
     config_t *config;
     http_client_t http;
+    /* Batches and windows join before reusing the same session index. */
+    http_session_t probes[LATENCY_BATCH_SIZE];
+    http_session_t transfers[MAX_WINDOW_WORKERS];
     results_t results;
     progress_fn on_progress;
     volatile sig_atomic_t aborted;

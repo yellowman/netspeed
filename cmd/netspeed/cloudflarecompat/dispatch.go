@@ -739,6 +739,19 @@ func transferOnceTracked(ctx context.Context, client *http.Client, o options, up
 	return received, measurementclock.Since(start), nil
 }
 
+const minimumUploadChunk = 64 << 10
+
+// An upload only counts after the peer has responded. Near the deadline,
+// budget half the remaining time at this worker's last completed rate, so
+// the peer has room to finish even if the next request slows down.
+func uploadChunkForRemaining(chunk, lastBytes int64, lastDuration, remaining time.Duration) int64 {
+	if lastDuration <= 0 || lastBytes <= 0 {
+		return chunk
+	}
+	target := float64(lastBytes) * float64(remaining) / (2 * float64(lastDuration))
+	return int64(min(float64(chunk), max(float64(minimumUploadChunk), target)))
+}
+
 func measureDirection(ctx context.Context, client *http.Client, o options, upload bool) (sampleSummary, latencySummary) {
 	warmSize := int64(1 << 20)
 	if upload {
@@ -763,7 +776,7 @@ func measureDirection(ctx context.Context, client *http.Client, o options, uploa
 		// Shorter requests bound the conservative completion rule's tail loss
 		// instead of leaving most of a window in one uncredited boundary request.
 		requestDuration = 250 * time.Millisecond
-		minimumChunk = 64 << 10
+		minimumChunk = minimumUploadChunk
 	}
 	chunk := int64(estimate * requestDuration.Seconds() / 8 / float64(concurrency))
 	if chunk < minimumChunk {
@@ -801,7 +814,13 @@ func measureDirection(ctx context.Context, client *http.Client, o options, uploa
 		go func() {
 			defer workers.Done()
 			ready <- struct{}{}
-			for measurementclock.Now().Before(deadline) {
+			var previousBytes int64
+			var previousDuration time.Duration
+			for now := measurementclock.Now(); now.Before(deadline); now = measurementclock.Now() {
+				size := chunk
+				if upload {
+					size = uploadChunkForRemaining(chunk, previousBytes, previousDuration, deadline.Sub(now))
+				}
 				var windowBytes atomic.Int64
 				var observe func(int)
 				if !upload {
@@ -811,12 +830,13 @@ func measureDirection(ctx context.Context, client *http.Client, o options, uploa
 						}
 					}
 				}
-				transferred, elapsed, transferErr := transferOnceTracked(runCtx, client, o, upload, chunk, observe)
+				transferred, elapsed, transferErr := transferOnceTracked(runCtx, client, o, upload, size, observe)
 				if transferErr != nil {
 					failed.Store(true)
 					return
 				}
 				if upload {
+					previousBytes, previousDuration = transferred, elapsed
 					// Body.Read only proves transport consumption: queued HTTP/2,
 					// TLS, or socket bytes may not reach the peer before the deadline.
 					// Without an authoritative remote timing receipt, conservatively

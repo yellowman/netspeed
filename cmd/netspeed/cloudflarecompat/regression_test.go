@@ -35,6 +35,26 @@ func TestProviderVersionShorthandDoesNotMeasure(t *testing.T) {
 	}
 }
 
+func TestUploadChunkForRemaining(t *testing.T) {
+	const chunk = 512 << 10
+	for _, tc := range []struct {
+		remaining time.Duration
+		want      int64
+	}{
+		{800 * time.Millisecond, chunk},
+		{200 * time.Millisecond, chunk},
+		{100 * time.Millisecond, chunk / 2},
+		{11 * time.Millisecond, minimumUploadChunk},
+	} {
+		if got := uploadChunkForRemaining(chunk, chunk, 100*time.Millisecond, tc.remaining); got != tc.want {
+			t.Fatalf("remaining %v: got %d, want %d", tc.remaining, got, tc.want)
+		}
+	}
+	if got := uploadChunkForRemaining(chunk, 0, 0, time.Second); got != chunk {
+		t.Fatalf("first request: %d", got)
+	}
+}
+
 func TestCloudflareHeadlineAggregatesWorkers(t *testing.T) {
 	for _, upload := range []bool{false, true} {
 		t.Run(map[bool]string{false: "download", true: "upload"}[upload], func(t *testing.T) {

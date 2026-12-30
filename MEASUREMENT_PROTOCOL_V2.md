@@ -168,6 +168,10 @@ The median 1 MB baseline speed selects a request chunk intended to last roughly
 target bytes = estimated bits/s / 8 × 0.250 s / concurrency
 ```
 
+The denominator uses the actual worker count after reserving a latency slot
+and applying the client and server ceilings. For example, a two-slot server
+leaves one worker, even if the initial estimate selected eight flows.
+
 The result is rounded up to 64 KiB and bounded by:
 
 - minimum chunk: 100,000 bytes;
@@ -193,6 +197,14 @@ pressure and to leave one of the conventional six HTTP/1.1 per-origin
 connections available for the loaded-latency probe. Each worker repeatedly
 performs complete, independently verified requests until the window owner stops
 it.
+
+The native clients keep separate HTTP connections for pings and transfers.
+A worker can reuse its connection across windows. Only the probe stream can
+claim its warm connection while the transfer workers are running.
+
+The browser coalesces live download byte counts and verified upload receipts
+into display updates. The displayed rate during a window is provisional. Only
+completed, verified transfers enter the window result and the final summary.
 
 ### 3.3 fixed-duration windows
 
@@ -298,6 +310,13 @@ been consumed. Waiting for the browser to publish Resource Timing data falls
 outside the measured interval.
 
 Any probe that crosses even a brief zero-active interval is rejected and retried.
+After a gap, each client divides the remaining window time by the number
+of attempts left plus one. It waits at least half that interval and prefers
+the next body start during the second half. If the interval expires with a
+body already active, the probe can proceed immediately. Otherwise it waits
+for actual load. This leaves time for the last round trip while avoiding a
+series of probes that all start just before a body drains. Transfer workers
+never wait for the probe. The limit remains five attempts per target probe.
 Download activity spans response-body consumption. Upload activity begins with
 request-body transmission and remains active through verified receipt completion.
 

@@ -139,6 +139,10 @@ class ProtocolHandler(BaseHTTPRequestHandler):
         self.send_header("X-Netspeed-Measurement", measurement)
 
     def _serve_ping(self, mode: str, *, head: bool = False) -> None:
+        if mode == "websocket-reject":
+            phase = parse_qs(urlsplit(self.path).query)["during"][0]
+            with self.server.websocket_lock:  # type: ignore[attr-defined]
+                self.server.ping_ports[phase].append(self.client_address[1])  # type: ignore[attr-defined]
         if not self._measurement_request_valid():
             return
         time.sleep(0.003)
@@ -708,6 +712,7 @@ def main() -> int:
             for sample in head_only["latencySamples"]
         )
 
+        server.ping_ports = {"unloaded": [], "download": []}  # type: ignore[attr-defined]
         server.mode = "websocket-reject"  # type: ignore[attr-defined]
         with server.websocket_lock:  # type: ignore[attr-defined]
             attempts_before = server.websocket_upgrade_attempts  # type: ignore[attr-defined]
@@ -726,6 +731,10 @@ def main() -> int:
         with server.websocket_lock:  # type: ignore[attr-defined]
             attempts_after = server.websocket_upgrade_attempts  # type: ignore[attr-defined]
         assert attempts_after - attempts_before == 1
+        # The first loaded ping must already own a warm connection.
+        ports = server.ping_ports  # type: ignore[attr-defined]
+        assert ports["download"][0] in ports["unloaded"], ports
+        assert len(set(ports["download"])) == 1, ports
 
         server.mode = "websocket-bad-echo"  # type: ignore[attr-defined]
         bad_echo_fallback = run_client(
