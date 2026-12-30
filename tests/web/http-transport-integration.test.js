@@ -647,7 +647,19 @@ async function testWebSocketLatencyPreferredAndPersistent() {
     assert.equal(evidence.latency.webSocket.warmups, 1);
     assert.equal(evidence.latency.webSocket.successfulPings, 2);
     assert.equal(evidence.latency.fallbackUsed, false);
+
+    hooks.setServerCapabilities(1_000_000, 1, 2, 1, 2);
+    const requests = [];
+    global.fetch = async (_url, options) => {
+        requests.push(options.method || 'GET');
+        throw new Error('warmup request counted');
+    };
+    await hooks.runWarmup();
+    assert.deepEqual(requests, ['GET', 'POST'], 'echo socket owns one of two transfer slots');
     hooks.closeWebSocketLatency();
+    requests.length = 0;
+    await hooks.runWarmup();
+    assert.deepEqual(requests, ['GET', 'GET', 'POST', 'POST'], 'HTTP has both slots available');
 }
 
 async function testWebSocketCoarseTimerDoesNotDeadlock() {

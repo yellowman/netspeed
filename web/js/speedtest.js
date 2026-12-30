@@ -1591,13 +1591,11 @@ const SpeedTest = (function() {
      * Run warmup transfers to prime the connection
      */
     async function runWarmup() {
-        // Browsers maintain ~6 connections per origin. We need to warm up
-        // multiple connections in parallel to avoid alternating between
-        // warm and cold connections during actual tests.
         try {
-            // Run 6 parallel warmup downloads to prime multiple connections
-            // Use ALL_*_PROFILES since dynamic profiles are not set until estimation completes
-            const warmupConcurrency = Math.max(1, Math.min(6, serverMaxConcurrentTransfersPerClient));
+            // The daemon counts an open echo socket as an active transfer.
+            // Only HTTP fallback has the entire admission budget available.
+            const reserved = websocketLatency && !websocketLatency.disabled() ? 1 : 0;
+            const warmupConcurrency = Math.max(1, Math.min(6, serverMaxConcurrentTransfersPerClient - reserved));
             const downloadPromises = [];
             for (let i = 0; i < warmupConcurrency; i++) {
                 downloadPromises.push(
@@ -1607,7 +1605,6 @@ const SpeedTest = (function() {
             }
             await Promise.all(downloadPromises);
 
-            // Run 6 parallel warmup uploads
             const uploadPromises = [];
             for (let i = 0; i < warmupConcurrency; i++) {
                 uploadPromises.push(
@@ -3369,6 +3366,7 @@ const SpeedTest = (function() {
             runLatencyProbe,
             runLatencyAttempt,
             warmLatencyConnection,
+            runWarmup,
             connectionReuseEvidence,
             selectWindowPlan,
             createLoadActivity,
