@@ -366,8 +366,7 @@ body[data-interface="standard"] {
 .icon { width: 20px; height: 20px; flex: none; }
 body[data-interface="standard"] .app-shell { max-width: 1184px; display: flex; flex-direction: column; min-height: 100svh; }
 body[data-interface="standard"] .app-nav { height: 80px; gap: 36px; border-color: var(--rule); }
-body[data-interface="standard"] .wordmark { display: inline-flex; align-items: center; gap: 10px; font-size: 24px; letter-spacing: -.05em; font-weight: 700; }
-.icon-speed { width: 34px; height: 34px; color: var(--down); stroke-width: 2; }
+body[data-interface="standard"] .wordmark { display: inline-flex; align-items: center; min-height: 44px; }
 .app-nav nav { display: flex; height: 100%; align-items: stretch; gap: 32px; margin-left: auto; }
 .app-nav nav a { display: grid; align-items: center; color: var(--muted); border-bottom: 2px solid transparent; padding-top: 2px; }
 .app-nav nav a:hover, .app-nav nav [aria-current] { color: var(--text); }

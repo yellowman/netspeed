@@ -17,7 +17,6 @@
 
     // All icons are decorative. The labels and units stay in the DOM.
     const icons = {
-        speed: '<path d="M2 18a10.5 10.5 0 1 1 20 0M5.5 14H7m-1-5 1.2 1.2M12 6v1.5m5 6.5h1.5"/><path d="M10 16 19 7l-5.5 11a2 2 0 0 1-3.5-2Z" fill="currentColor" stroke="none"/>',
         sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/>',
         moon: '<path d="M21 14A9 9 0 0 1 10 3a9.1 9.1 0 1 0 11 11Z"/>',
         play: '<path d="M6 4a1.5 1.5 0 0 1 2.25-1.3l13 8a1.5 1.5 0 0 1 0 2.6l-13 8A1.5 1.5 0 0 1 6 20Z" stroke="none" fill="currentColor"/>',
@@ -37,7 +36,7 @@
 
     function standardNav() {
         return `<header class="app-nav">
-            <a class="wordmark" href="index.html" data-interface-link="standard">${icon('speed')}NetSpeed</a>
+            <a class="wordmark" href="index.html" data-interface-link="standard"><img src="img/logo.svg" alt="NetSpeed" width="56" height="40"></a>
             <nav aria-label="Presentation">
                 <a href="index.html" data-interface-link="standard" aria-current="page">Speed test</a>
                 <a href="alternate.html" data-interface-link="alternate">Observatory</a>
