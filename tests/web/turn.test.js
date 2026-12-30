@@ -27,6 +27,43 @@ async function test() {
     for (const type of ['host', 'srflx']) {
         await assert.rejects(gatherRelayOffer(peer('complete', type)), /No TURN relay/);
     }
+    // A browser that declines UDP can finish ICE without any error events.
+    const silent = {};
+    const udp = ['turn:192.0.2.24:3478?transport=udp'];
+    await assert.rejects(gatherRelayOffer(peer('complete', 'host'), undefined, udp, silent),
+        /browser or proxy restricts WebRTC UDP/);
+    assert.deepEqual(silent.transports, ['udp']);
+    assert.deepEqual(silent.errorCodes, []);
+    assert.equal(silent.state, 'complete');
+    assert.equal(silent.relayCandidates, 0);
+    assert.equal(silent.timedOut, false);
+    assert.ok(silent.durationMs >= 0);
+    assert.doesNotMatch(JSON.stringify(silent), /192\.0\.2|candidate:/);
+
+    const mixed = {};
+    await assert.rejects(gatherRelayOffer(peer('complete', 'host'), undefined,
+        [...udp, 'turn:example.test?transport=tcp', 'turns:example.test'], mixed),
+        /^Error: No TURN relay candidate gathered$/);
+    assert.deepEqual(mixed.transports, ['udp', 'tcp', 'tls']);
+
+    // The relay event can precede resolution of setLocalDescription. Wait
+    // for the actual SDP to contain the relay, even if ICE reports complete.
+    const late = peer('complete', 'host');
+    const set = late.setLocalDescription;
+    late.setLocalDescription = async offer => {
+        await set.call(late, offer);
+        late.onicecandidate({ candidate: { type: 'relay' } });
+        setImmediate(() => {
+            late.localDescription.sdp = late.localDescription.sdp.replace('typ host', 'typ relay');
+            late.onicecandidate({ candidate: null });
+        });
+    };
+    const trace = {};
+    assert.match((await gatherRelayOffer(late, undefined, udp, trace)).sdp, /typ relay/);
+    assert.equal(trace.relayEvents, 1);
+    assert.equal(trace.relayCandidates, 1);
+    assert.equal(late.onicecandidate, null);
+
     const empty = peer('gathering', 'host');
     const failed = gatherRelayOffer(empty, undefined, ['turn:127.0.0.1:3478?transport=udp']);
     await new Promise(resolve => setImmediate(resolve));
@@ -35,12 +72,16 @@ async function test() {
     empty.onicegatheringstatechange();
     await assert.rejects(failed, /ICE error 701.*loopback address/);
     const remote = peer('gathering', 'host');
-    const unavailable = gatherRelayOffer(remote, undefined, ['turn:192.0.2.2:3478?transport=udp']);
+    const diagnostics = {};
+    const unavailable = gatherRelayOffer(remote, undefined, udp, diagnostics);
     await new Promise(resolve => setImmediate(resolve));
+    remote.onicecandidateerror({ errorCode: 701, url: 'private.example', errorText: 'sensitive' });
     remote.onicecandidateerror({ errorCode: 701 });
     remote.iceGatheringState = 'complete';
     remote.onicegatheringstatechange();
     await assert.rejects(unavailable, /ICE error 701.*TURN port/);
+    assert.deepEqual(diagnostics.errorCodes, [701]);
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private|sensitive/);
 
     const controller = new AbortController();
     const gathering = gatherRelayOffer(stuck, controller.signal);

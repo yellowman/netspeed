@@ -2294,45 +2294,75 @@ const SpeedTest = (function() {
         };
     }
 
-    // Signaling sends one SDP, without trickle ICE. An unreachable interface
-    // can keep gathering open long after another has allocated a usable relay.
-    // Allow other routes a short window to join the offer. Only send the SDP
-    // that actually contains the relay, even when gathering finishes early.
-    async function gatherRelayOffer(pc, signal, turnUrls = []) {
-        let timer, settle;
-        let abort;
-        let errorCode;
-        pc.onicecandidateerror = event => { errorCode = event.errorCode; };
+    function turnTransport(url) {
+        if (/^turns:/i.test(url)) return 'tls';
+        return /[?&]transport=tcp(?:&|$)/i.test(url) ? 'tcp' : 'udp';
+    }
+
+    function relayFailure(ice, turnUrls) {
+        const loopback = turnUrls.length && turnUrls.every(url =>
+            /^turns?:(?:127(?:\.\d+){3}|localhost|\[::1\])(?:[:?]|$)/i.test(url));
+        const error = ice.errorCodes.at(-1);
+        if (error === 701) {
+            const hint = loopback
+                ? 'The server advertises a loopback address. Remote browsers need a reachable TURN IP.'
+                : 'Check the advertised relay address and whether the TURN port is reachable.';
+            return new Error(`TURN relay unreachable (ICE error 701). ${hint}`);
+        }
+        if (error) return new Error(`No TURN relay candidate gathered (ICE error ${error})`);
+        if (ice.relayEvents) return new Error('The browser found a TURN relay but omitted it from the offer');
+        if (ice.timedOut) return new Error('No TURN relay candidate gathered before timeout');
+        if (ice.transports.length === 1 && ice.transports[0] === 'udp') {
+            return new Error('No TURN relay candidate gathered. Check whether the browser or proxy restricts WebRTC UDP');
+        }
+        return new Error('No TURN relay candidate gathered');
+    }
+
+    // Signaling sends one SDP, without trickle ICE. Never send an offer
+    // without a relay. Keep only counts and codes, not addresses, raw SDP,
+    // server URLs or credentials, in the packet evidence.
+    async function gatherRelayOffer(pc, signal, turnUrls = [], ice = {}) {
+        let timer, settle, abort, check;
+        const start = performance.now();
+        ice.transports = [...new Set(turnUrls.map(turnTransport))];
+        ice.errorCodes = [];
+        ice.relayEvents = 0;
+        ice.timedOut = false;
+        pc.onicecandidateerror = ({ errorCode }) => {
+            if (Number.isInteger(errorCode) && !ice.errorCodes.includes(errorCode)) ice.errorCodes.push(errorCode);
+        };
+        pc.onicecandidate = event => {
+            if (event.candidate?.type === 'relay') ice.relayEvents++;
+            check?.();
+        };
+        pc.onicegatheringstatechange = () => check?.();
         try {
             await pc.setLocalDescription(await pc.createOffer());
             return await new Promise((resolve, reject) => {
                 abort = () => reject(new DOMException('Aborted', 'AbortError'));
                 if (signal?.aborted) return abort();
                 signal?.addEventListener('abort', abort, { once: true });
-                function check(deadline = false) {
+                check = (deadline = false) => {
                     const offer = pc.localDescription;
-                    const relay = /^a=candidate:.*\btyp relay\b/im.test(offer?.sdp || '');
-                    if (deadline || pc.iceGatheringState === 'complete') {
-                        if (relay) return resolve(offer);
-                        if (errorCode === 701) {
-                            const loopback = turnUrls.length && turnUrls.every(url =>
-                                /^turns?:(?:127(?:\.\d+){3}|localhost|\[::1\])(?:[:?]|$)/i.test(url));
-                            const hint = loopback
-                                ? 'The server advertises a loopback address. Remote browsers need a reachable TURN IP.'
-                                : 'Check the advertised relay address and whether the TURN port is reachable.';
-                            return reject(new Error(`TURN relay unreachable (ICE error 701). ${hint}`));
-                        }
-                        const reason = errorCode ? ` (ICE error ${errorCode})` : deadline ? ' before timeout' : '';
-                        reject(new Error(`No TURN relay candidate gathered${reason}`));
-                    } else if (relay && !settle) {
+                    ice.relayCandidates = (offer?.sdp || '').match(/^a=candidate:.*\btyp relay\b/gim)?.length || 0;
+                    const complete = pc.iceGatheringState === 'complete';
+                    if (ice.relayCandidates && (complete || deadline)) return resolve(offer);
+                    if (deadline || (complete && !ice.relayEvents)) {
+                        ice.timedOut = deadline && !complete;
+                        return reject(relayFailure(ice, turnUrls));
+                    }
+                    // Another interface may stall. Also allow a reported relay
+                    // a short window to appear in the browser's local SDP.
+                    if ((ice.relayCandidates || ice.relayEvents) && !settle) {
                         settle = setTimeout(() => check(true), 1000);
                     }
-                }
-                pc.onicecandidate = pc.onicegatheringstatechange = () => check();
+                };
                 timer = setTimeout(() => check(true), 10000);
                 check();
             });
         } finally {
+            ice.state = pc.iceGatheringState;
+            ice.durationMs = Math.round(performance.now() - start);
             clearTimeout(timer);
             clearTimeout(settle);
             signal?.removeEventListener('abort', abort);
@@ -2378,7 +2408,7 @@ const SpeedTest = (function() {
         let dc = null;
         let actualSent = 0;
         let acknowledgementCount = 0;
-        let testId;
+        let testId, ice;
 
         try {
             if (measurementProtocolVersion < REQUIRED_MEASUREMENT_PROTOCOL_VERSION ||
@@ -2435,7 +2465,8 @@ const SpeedTest = (function() {
                 }
             };
 
-            const offer = await gatherRelayOffer(pc, abortController?.signal, turnUrls);
+            ice = {};
+            const offer = await gatherRelayOffer(pc, abortController?.signal, turnUrls, ice);
             const offerResponse = await fetch(apiURL('/api/packet-test/offer'), requestOptions({
                 method: 'POST',
                 headers: authenticatedHeaders({ 'Content-Type': 'application/json' }),
@@ -2530,6 +2561,7 @@ const SpeedTest = (function() {
                 received: acknowledgementCount,
                 lossPercent: transactionLoss,
                 transactionLossPercent: transactionLoss,
+                ice,
                 forwardSent: actualSent,
                 forwardReceived,
                 forwardLossPercent: forwardLoss,
@@ -2555,6 +2587,7 @@ const SpeedTest = (function() {
                 acknowledgementCount,
                 testId
             );
+            if (ice) result.ice = ice;
             results.packetLoss = result;
             if (callbacks.onError) callbacks.onError('packetLoss', null, null, err);
             return result;
@@ -3117,6 +3150,7 @@ const SpeedTest = (function() {
             let localCandidateType = '';
             let remoteCandidateType = '';
             let protocol = 'udp';
+            let relayProtocol;
             let bytesSent = 0;
             let bytesReceived = 0;
             let messagesSent = 0;
@@ -3181,6 +3215,7 @@ const SpeedTest = (function() {
                 if (localCandidate) {
                     localCandidateType = localCandidate.candidateType;
                     if (localCandidate.protocol) protocol = localCandidate.protocol;
+                    relayProtocol = localCandidate.relayProtocol;
                 }
                 if (remoteCandidate) {
                     remoteCandidateType = remoteCandidate.candidateType;
@@ -3203,6 +3238,7 @@ const SpeedTest = (function() {
                 localCandidateType,
                 remoteCandidateType,
                 protocol,
+                relayProtocol,
                 bytesSent,
                 bytesReceived,
                 messagesSent,

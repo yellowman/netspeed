@@ -471,6 +471,22 @@ for a relay. If none is available, packet loss remains unmeasured and the
 page reports the reason. The separate 15-second data channel deadline starts
 after the server answer is applied.
 
+The packet evidence and JSON export include `packetLoss.ice` when gathering
+starts. It records the offered TURN transports, elapsed time in milliseconds,
+gathering state, error codes, relay events and relay candidates in the offer.
+It omits raw ICE events, addresses, SDP and credentials. When available,
+`dataChannelStats.relayProtocol` describes the browser-to-relay transport.
+
+If ICE completes with zero candidates and no error code, check whether the
+browser permits WebRTC UDP. In Chrome, look for `WebRtcIPHandling` in
+`chrome://policy` and check extensions that manage WebRTC or proxy settings.
+The policy `disable_non_proxied_udp` can prevent a browser from trying the
+embedded UDP relay. An empty result alone cannot identify a policy. During
+an isolated run, compare `netspeed_turn_credentials_issued_total` and
+`netspeed_turn_udp_read_packets_total` on the daemon. If only the first
+counter increases, the daemon issued credentials but accepted no TURN UDP
+packets. Both counters cover all clients.
+
 Run `NETSPEED_E2E_TURN=1 make browser-smoke` with Playwright and Chromium
 installed to exercise the browser against a local embedded relay. The test
 checks the selected relay candidate, the 1,200-byte frame size, and the

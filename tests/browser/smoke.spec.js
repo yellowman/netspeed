@@ -489,6 +489,8 @@ test('Standard measures packet delivery through an actual TURN allocation', asyn
     const result = JSON.parse(await page.locator('#rawEvidence').textContent());
     expect(result.stageOutcomes['packet-loss']).toMatchObject({ outcome: 'succeeded' });
     expect(result.dataChannelStats.localCandidateType).toBe('relay');
+    expect(result.packetLoss.ice.relayCandidates).toBeGreaterThan(0);
+    expect(result.packetLoss.ice.transports).toEqual(['udp']);
     expect(result.packetLoss.frameSizeBytes).toBe(1200);
     expect(result.packetLoss.sent).toBe(30);
     expect(result.packetLoss.received).toBeGreaterThan(0);
