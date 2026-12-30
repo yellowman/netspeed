@@ -38,29 +38,79 @@
         };
     }
 
-    function measurementNotes(data) {
+    function clockExclusions(count, detailed = false) {
+        const summary = `Browser timer resolution limited ${count} latency sample${count === 1 ? '' : 's'}.`;
+        if (!detailed) return summary;
+        const hint = root.isSecureContext === false ? ' HTTPS can give the browser a finer clock.' : '';
+        return `${summary} Excluded from RTT and jitter statistics.${hint}`;
+    }
+
+    const noteTopics = {
+        confidence: { label: 'Confidence', terminal: 'QUALITY', section: 'transport' },
+        latency: { label: 'Latency', terminal: 'RTT', section: 'latency' },
+        packet: { label: 'Packet loss', terminal: 'LOSS', section: 'packet' },
+        transport: { label: 'Transport', terminal: 'LINK', section: 'transport' },
+        test: { label: 'Test', terminal: 'TEST', section: 'overview' },
+        shared: { label: 'Shared result', terminal: 'SHARED', section: 'raw' }
+    };
+
+    function noteEntries(data) {
         if (!data) return [];
+        const entries = new Map();
+        const add = (topic, text) => entries.set(text, { topic, text });
         // The transport counter includes warmups. Only measured echoes belong
         // in notes about excluded samples.
         const limited = (data.latencySamples || []).filter(sample => sample.timingResolutionLimited).length;
-        const notes = (data.testConfidence?.warnings || []).map(String).filter(warning => {
-            if (data.packetLoss?.unavailable && warning === 'Directional packet-loss test incomplete') return false;
-            if (limited && warning === 'Browser timer resolution limited some latency samples') return false;
-            return true;
-        });
-        if (limited) {
-            const hint = globalThis.isSecureContext === false ? ' HTTPS can give the browser a finer clock.' : '';
-            notes.push(`Browser timer resolution limited ${limited} latency sample${limited === 1 ? '' : 's'}. Excluded from RTT statistics.${hint}`);
+        for (const warning of data.testConfidence?.warnings || []) {
+            if (warning === 'Directional packet-loss test incomplete') {
+                if (!data.packetLoss?.unavailable) add('packet', warning);
+            } else if (warning === 'Browser timer resolution limited some latency samples') {
+                if (!limited) add('latency', warning);
+            } else {
+                add(warning === 'Loaded-latency overlap was incomplete' ? 'latency' : 'confidence', String(warning));
+            }
         }
+        // Always show exclusions beside the affected RTT. Escalate them
+        // here when the sample minimum was missed or could not be checked.
+        if (limited && data.testConfidence?.metrics?.sampleCount?.adequate !== true) add('latency', clockExclusions(limited));
         if (data.packetLoss?.unavailable) {
             const reason = data.packetLoss.reason || 'Packet path unavailable';
-            notes.push(`Packet delivery was not measured. ${reason.replace(/\.$/, '')}.`);
+            add('packet', `Not measured. ${reason.replace(/\.$/, '')}.`);
         }
-        if (data.dataChannelStats?.connectionType === 'relay') notes.push('Packet delivery used a TURN relay rather than a direct path.');
-        if (data.httpTransport?.latency?.fallbackUsed) notes.push(`Latency used HTTP fallback: ${data.httpTransport.latency.fallbackReason || 'WebSocket unavailable'}.`);
-        if (data.error) notes.push(`Test incomplete: ${data.error.message || data.error}.`);
-        if (data.sharedResult) notes.push('Shared links contain a compact subset; full receipts require the original JSON export.');
-        return [...new Set(notes)];
+        if (data.httpTransport?.latency?.fallbackUsed) add('transport', `Latency used HTTP fallback: ${data.httpTransport.latency.fallbackReason || 'WebSocket unavailable'}.`);
+        if (data.error) add('test', `Test incomplete: ${data.error.message || data.error}.`);
+        if (data.sharedResult) add('shared', 'Shared links contain a compact subset; full receipts require the original JSON export.');
+        return [...entries.values()];
+    }
+
+    function measurementNotes(data) {
+        return noteEntries(data).map(entry => entry.text);
+    }
+
+    function renderNotes(data) {
+        const entries = noteEntries(data);
+        const list = node('measurementNoteList');
+        list.replaceChildren();
+        const count = entries.length;
+        node('measurementNotes').hidden = count === 0;
+        const title = node('measurementNoteTitle');
+        title.textContent = '';
+        if (!count) return;
+        title.textContent = phosphor ? `NOTES    ${count}` : `${count} measurement note${count === 1 ? '' : 's'}`;
+        for (const { topic, text } of entries) {
+            const { label, terminal, section } = noteTopics[topic];
+            const item = root.document.createElement('li');
+            const button = root.document.createElement('button');
+            button.type = 'button';
+            button.textContent = phosphor ? terminal : label;
+            button.setAttribute('aria-label', `View ${button.textContent} details`);
+            button.setAttribute('aria-controls', `panel-${section}`);
+            button.addEventListener('click', () => open(section));
+            const message = root.document.createElement('span');
+            message.textContent = phosphor ? text.replace(/[—–]/g, '-').replaceAll('…', '...').replaceAll('·', '|') : text;
+            item.append(button, message);
+            list.append(item);
+        }
     }
 
     function fields(data, prefix = '') {
@@ -334,14 +384,7 @@
         renderConnection(); renderEvents();
         node('rawEvidence').textContent = data ? JSON.stringify(data, null, 2) : 'No measurement yet.';
         for (const id of ['copyEvidenceBtn', 'downloadEvidenceBtn']) node(id).disabled = !data;
-        const notes = measurementNotes(data), strip = node('measurementNotes'); strip.replaceChildren(); strip.hidden = notes.length === 0;
-        if (notes.length) {
-            const title = root.document.createElement('button'); title.className = 'text-button'; title.textContent = `${notes.length} measurement note${notes.length === 1 ? '' : 's'}`;
-            title.addEventListener('click', () => open('transport')); strip.append(title);
-            const list = root.document.createElement('ul');
-            for (const note of notes) { const item = root.document.createElement('li'); item.textContent = note; list.append(item); }
-            strip.append(list);
-        }
+        renderNotes(data);
         fillFields(node('overviewEvidence'), data ? fields({ testTime: data.startTime ? new Date(data.startTime).toISOString() : null, durationMs: data.endTime && data.startTime ? data.endTime - data.startTime : null, sharedResult: data.sharedResult === true, ...data.meta }) : []);
         if (node('acquisitionLedger')) table(node('acquisitionLedger'), windowSamples(data), [
             ['Direction', sample => sample.direction], ['Window ms', sample => number(sample.durationMs)],
@@ -356,14 +399,19 @@
         for (const condition of ['unloaded', 'download', 'upload']) {
             const evidence = latencyEvidence(data, condition);
             const summaryKey = { unloaded: 'latencyUnloadedMs', download: 'latencyDownloadMs', upload: 'latencyUploadMs' }[condition];
-            fillFields(node(`${condition}LatencyEvidence`), [
+            const details = [
                 ['Summary ms', data?.summary?.[summaryKey]],
                 ['Summary statistic', condition === 'unloaded' ? 'R-7 median; first 2 valid probes excluded, then IQR filter' : 'R-7 p90; overlap required, then IQR filter'],
                 ['Distribution', 'All resolved, overlap-verified probes; no summary trimming']
-            ].concat(fields(evidence), fields(data?.httpTransport?.latency ? { sessionWarmups: data.httpTransport.latency.warmupRequests, protocol: data.httpTransport.latency.webSocket?.protocol, fallback: data.httpTransport.latency.fallbackUsed ? data.httpTransport.latency.fallbackReason : 'Not used' } : null)));
+            ];
+            if (evidence.belowResolution) details.push(['Browser clock', clockExclusions(evidence.belowResolution, true)]);
+            fillFields(node(`${condition}LatencyEvidence`), details.concat(fields(evidence), fields(data?.httpTransport?.latency ? { sessionWarmups: data.httpTransport.latency.warmupRequests, protocol: data.httpTransport.latency.webSocket?.protocol, fallback: data.httpTransport.latency.fallbackUsed ? data.httpTransport.latency.fallbackReason : 'Not used' } : null)));
             const samples = (data?.latencySamples || []).filter(s => s.condition === condition).concat((data?.discardedLatencySamples || []).filter(s => s.condition === condition));
             table(node(`${condition}SampleEvidence`), samples, [['#', (_, i) => i + 1], ['RTT ms', s => s.timingResolutionLimited ? 'Below resolution' : number(s.rttMs)], ['Transport', s => s.probeTransport], ['Reuse', s => s.connectionReused], ['Overlap', s => s.loadOverlapped], ['Discard reason', s => s.discardReason || dash]]);
-            node(`${condition}LatencyEvidenceLine`).textContent = data ? `${evidence.accepted}/${evidence.observed} accepted${separator}${evidence.transport}${separator}${evidence.connectionReused} reused` : 'View sample evidence';
+            const line = [`${evidence.accepted}/${evidence.observed} accepted`];
+            if (evidence.belowResolution) line.push(`${evidence.belowResolution} below timer resolution`);
+            line.push(evidence.transport, `${evidence.connectionReused} reused`);
+            node(`${condition}LatencyEvidenceLine`).textContent = data ? line.join(separator) : 'View sample evidence';
             const displayedMedian = condition === 'unloaded' && Number.isFinite(data?.summary?.latencyUnloadedMs) ? data.summary.latencyUnloadedMs : evidence.median;
             if (displayedMedian !== null) node(`${condition}LatencySummary`).textContent = `${number(displayedMedian)} ms`;
             const idle = Number.isFinite(data?.summary?.latencyUnloadedMs) ? data.summary.latencyUnloadedMs : latencyEvidence(data, 'unloaded').median;

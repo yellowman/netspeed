@@ -36,6 +36,13 @@
     };
     const icon = name => `<svg class="icon icon-${name}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 
+    function measurementNotes(showIcon = false) {
+        return `<div class="measurement-notes" id="measurementNotes" role="status" hidden>
+            <h3>${showIcon ? icon('info') : ''}<span id="measurementNoteTitle"></span></h3>
+            <ul id="measurementNoteList" aria-labelledby="measurementNoteTitle"></ul>
+        </div>`;
+    }
+
     function standardNav() {
         return `<header class="app-nav">
             <a class="wordmark" href="index.html" data-interface-link="standard"><img src="img/logo.svg" alt="NetSpeed" width="56" height="40"></a>
@@ -122,7 +129,7 @@
                 <div>${icon('server')}<div>Test server<strong id="serverLocation">Finding server…</strong></div></div>
             </div>
             <p class="measurement-signature" id="measurementSignature" hidden></p>
-            <div class="measurement-notes" id="measurementNotes" role="status" hidden></div>
+            ${measurementNotes(true)}
             <div class="hero-status-track" aria-hidden="true"><span></span></div>
         </section>`;
     }
@@ -207,8 +214,7 @@
                 ${standard ? standardHeader() : `<section class="result-header" aria-labelledby="resultTitle">
                     <div class="result-heading"><div><p class="presentation-label">${expert ? 'Observatory · Evidence mode' : 'Phosphor · Instrument mode'}</p><h1 id="resultTitle">${expert ? 'Measurement console' : 'Network performance'}</h1></div><div class="result-state"><span data-stage-label>Ready</span><span data-progress-percent>0%</span></div></div>
                     <div class="result-context"><span id="serverLocation">Finding server…</span><span id="networkInfo">Finding network…</span><span id="testTimestamp">Not measured yet</span></div>
-                    ${expert ? instrumentReadout() : terminalMetrics()}
-                    <div class="measurement-notes" id="measurementNotes" role="status" hidden></div>
+                    ${expert ? `<div class="instrument-summary">${instrumentReadout()}${measurementNotes()}</div>` : terminalMetrics() + measurementNotes()}
                     <div class="action-bar"><div class="action-buttons"><button class="btn btn-primary" id="startTestBtn"><span>Run test</span></button><button class="btn" id="pauseTestBtn" disabled><span>Pause</span></button><button class="text-button" id="shareBtn" disabled>Share result</button><button class="text-button" id="downloadResultsBtn" disabled>Export JSON</button><button class="text-button" data-open-evidence="overview">View details${terminal ? '' : ' ↓'}</button></div><div class="progress-inline" id="progressContainer"><span id="progressStatus" role="status">Ready to test</span><div class="progress-track"><div id="progressFill"></div></div></div></div>
                     ${terminal ? '<nav class="function-keys" aria-label="Terminal shortcuts"><button data-open-evidence="overview">F1 Details</button><button data-open-evidence="throughput">F2 Throughput</button><button data-open-evidence="latency">F3 Latency</button><button data-open-evidence="packet">F4 Packet</button><button id="terminalBack">Esc Back</button></nav>' : ''}
                 </section>`}

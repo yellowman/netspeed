@@ -290,8 +290,11 @@ raw evidence, but are excluded from latency and jitter statistics, valid-sample
 warmup removal, and resolved-sample adequacy counts. If no resolved latency
 samples remain after preprocessing, the browser reports the corresponding
 latency and jitter summaries as `null`; grades requiring those measurements are
-`Incomplete`. Censored measured samples also qualify the confidence timing gate
-and appear in measurement notes. The transport evidence counts zero-tick echoes
+`Incomplete`. Censored measured samples affect the confidence timing gate.
+The browser reports their count beside each latency figure and adds a
+measurement note if sample adequacy fails or is unknown.
+`testConfidence.metrics.timingAccuracy` records `resolutionLimitedSamples`
+and `fallbackTiming` separately. The transport evidence counts zero-tick echoes
 under `httpTransport.latency.webSocket.timingResolutionLimitedMessages`,
 including unreported transport warmups. A censored echo alone does not trigger
 HTTP fallback. Negative and non-finite intervals are still errors and trigger

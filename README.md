@@ -78,9 +78,10 @@ capabilities
 - Raw JSON and downloads preserve the complete result, including unknown
   telemetry, per-window transfer records, upload receipts, discarded latency
   probes, capabilities, selected framing, and verification evidence. Compact
-  shared-result links remain explicitly identified as a subset. Specific
-  measurement notes expose censored timer samples, fallbacks, relay paths,
-  unavailable tests, and incomplete runs without adding permanent dashboard chrome.
+  shared-result links remain explicitly identified as a subset. The latency
+  figures show timer exclusions and Packet delivery shows the selected TURN
+  path. Measurement notes flag sample shortfalls, fallbacks, unavailable tests
+  and incomplete runs.
   Compact share links require a resolved metric set; JSON export remains
   available for incomplete measurements and partial failures.
 
@@ -451,8 +452,10 @@ pages request cross-origin isolation. Keep the `Cross-Origin-Opener-Policy:
 same-origin` and `Cross-Origin-Embedder-Policy: require-corp` response headers
 if a reverse proxy terminates TLS. A remote HTTP page can still have a coarse
 clock. An echo within a single tick remains in the evidence with a null RTT
-and is excluded from statistics. High sample confidence still needs 10
-resolved idle RTTs, three windows and three overlapping RTTs per direction.
+and is excluded from statistics. Each latency figure counts its exclusions.
+They still affect timing confidence. A top-level note also appears if sample
+adequacy fails or is unknown. Adequacy requires 10 resolved idle RTTs,
+three windows and three overlapping RTTs per direction.
 
 ### Browser relay negotiation
 

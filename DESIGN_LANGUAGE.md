@@ -614,13 +614,15 @@ selected configuration, and observed verification are different facts.
 
 ### Honest limitations and availability
 
-Use precise measurement notes rather than generic praise such as “Excellent
-connection!” Examples include:
+Show the observed TURN path under Packet delivery. The browser requires
+that path for the packet test. Show timer exclusions alongside the affected
+latency figure. Keep the count and reason in the evidence.
 
-- Browser timer resolution limited three latency samples.
-- Packet delivery used a TURN relay rather than a direct path.
-- WebSocket latency fell back to HTTP; include the actual reason in details.
-- One measurement stage failed; partial evidence remains available.
+Use measurement notes for conditions that need attention.
+
+- Report timer exclusions when sample adequacy fails or is unknown.
+- Explain why WebSocket latency fell back to HTTP.
+- Identify failed measurement stages and keep partial evidence available.
 
 Do not display bare `N/A` without an explanation. Prefer `Not measured` plus a
 specific reason such as `TURN relay unavailable`, with a detail entry point.
@@ -628,9 +630,12 @@ Distinguish pending, running, succeeded, unavailable, and failed states. A
 finished test may contain unavailable or failed stages; do not imply that every
 measurement succeeded.
 
-In Standard and Observatory, warnings use a thin left rule and quiet semantic
-amber tint, not large yellow cards. Keep the explanation and evidence link more
-prominent than the container; errors retain a distinct semantic label/treatment.
+Each note has a short subject that opens the corresponding evidence. Keep the
+reason visible and wrap long text within the readout. Standard centers the
+notes below the endpoints. Observatory places them inside the instrument
+readout, separated by a thin rule. At phone widths, stack subjects above
+their explanations on both pages. Phosphor keeps the nine-cell label column,
+ASCII punctuation and fixed line spacing used by its network and server rows.
 
 Zero packet loss is a valid measured value. Missing values are not zeroes.
 Below-resolution RTTs are censored samples, not literal zero latency or a

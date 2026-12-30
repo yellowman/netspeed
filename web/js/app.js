@@ -834,11 +834,8 @@
             setReading(elements.jitterValue, Number.isFinite(summary.jitterMs) ? summary.jitterMs.toFixed(1) : 'Not measured');
         }
 
-        if (elements.packetLossValue) {
-            elements.packetLossValue.textContent = Number.isFinite(summary.packetLossPercent)
-                ? summary.packetLossPercent.toFixed(2)
-                : 'Not measured';
-        }
+        setReading(elements.packetLossValue, Number.isFinite(summary.packetLossPercent)
+            ? summary.packetLossPercent.toFixed(2) : 'Not measured');
         const packetLossUnit = document.getElementById('packetLossUnit');
         if (packetLossUnit) packetLossUnit.textContent = Number.isFinite(summary.packetLossPercent) ? '%' : '';
 
@@ -1082,7 +1079,15 @@
         if (!element || element.textContent === text) return;
         const parts = /^(-?\d+)(\.\d+)$/.exec(text);
         element.classList.toggle('metric-unavailable', !parts);
-        if (parts && document.body.dataset.interface === 'standard' && element.closest('.primary-metrics')) {
+        if (phosphor && !parts) {
+            // Keep missing values in one terminal cell. The note carries the reason.
+            const marker = document.createElement('span');
+            marker.className = 'na-marker';
+            marker.setAttribute('aria-label', text);
+            marker.title = text;
+            marker.textContent = dash;
+            element.replaceChildren(marker);
+        } else if (parts && document.body.dataset.interface === 'standard' && element.closest('.primary-metrics')) {
             if (element.children.length === 2 && element.lastElementChild.classList.contains('metric-fraction')) {
                 if (element.firstElementChild.textContent !== parts[1]) element.firstElementChild.textContent = parts[1];
                 if (element.lastElementChild.textContent !== parts[2]) element.lastElementChild.textContent = parts[2];
@@ -1380,7 +1385,7 @@
             const errorMsg = `Unable to perform measurement: ${packetLoss.reason || 'Unknown error'}`;
             const naMarker = '<span class="na-marker">Not measured</span>';
             if (elements.packetLossValue) {
-                elements.packetLossValue.innerHTML = naMarker;
+                setReading(elements.packetLossValue, 'Not measured');
                 elements.packetLossValue.classList.add('error');
             }
             if (elements.packetLossBadge) {
@@ -2688,9 +2693,15 @@
             elements.timingIcon.className = `confidence-icon ${timing.accurate ? 'pass' : 'fail'}`;
         }
         if (elements.timingDetail) {
+            const issues = [];
+            if (timing.resolutionLimitedSamples) {
+                const n = timing.resolutionLimitedSamples;
+                issues.push(`${n} RTT sample${n === 1 ? '' : 's'} below timer resolution`);
+            }
+            if (timing.fallbackTiming) issues.push('Fallback or imprecise load timing used');
             elements.timingDetail.textContent = timing.accurate
                 ? 'Verified window and probe timing'
-                : 'Fallback or imprecise load timing used';
+                : issues.join(separator) || 'Timing limitations recorded';
         }
 
         const overlap = metrics.loadedOverlap || {};

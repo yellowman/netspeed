@@ -318,7 +318,7 @@ censored, below-resolution evidence without inventing a positive duration:
 The probe resolves normally and does not select HTTP merely because the clock
 did not advance. The full result retains the observation, but numeric latency
 and jitter statistics and resolved-sample adequacy counts exclude it.
-Confidence and measurement notes expose the limitation. If no resolved samples
+Confidence and the affected latency figures show the limitation. If no resolved samples
 remain after preprocessing, the browser's corresponding summary values are
 `null`, not fabricated measurements. The statistical and availability rules
 are defined in

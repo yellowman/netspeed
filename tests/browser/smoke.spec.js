@@ -339,6 +339,43 @@ test('shared-result state survives switching among all presentation variants', a
 });
 
 for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
+    test(`${path} reports short echoes beside the affected RTT and keeps TURN as the packet path`, async ({ page }) => {
+        await page.route('https://unpkg.com/**', route => route.abort());
+        await page.goto(path);
+        await page.evaluate(async () => {
+            const app = window.NetspeedApp;
+            let finish;
+            app.SpeedTest.setCallbacks = callbacks => { finish = callbacks.onComplete; };
+            app.SpeedTest.start = async () => finish({
+                latencySamples: Array.from({ length: 20 }, (_, i) => ({
+                    condition: 'unloaded', probeTransport: 'websocket', connectionReused: true,
+                    timingResolutionLimited: i < 2, rawRttMs: i < 2 ? 0 : 1, rttMs: i < 2 ? null : 1
+                })),
+                dataChannelStats: { connectionType: 'relay' },
+                testConfidence: {
+                    overall: 'high', overallScore: 90,
+                    warnings: ['Browser timer resolution limited some latency samples'],
+                    metrics: {
+                        sampleCount: { adequate: true, unloadedLatency: 18 },
+                        timingAccuracy: { accurate: false, fallbackTiming: false, resolutionLimitedSamples: 2 }
+                    }
+                }
+            }, { latencyUnloadedMs: 1, jitterMs: 0, downloadMbps: 100, uploadMbps: 50 }, {});
+            await app.startTest();
+        });
+        await expect(page.locator('#progressStatus')).toHaveText('Test complete');
+        await expect(page.locator('#measurementNotes')).toBeHidden();
+        await expect(page.locator('#connectionPath')).toHaveText('TURN relay');
+        await expect(page.locator('#unloadedLatencyEvidenceLine')).toContainText('18/20 accepted');
+        await expect(page.locator('#unloadedLatencyEvidenceLine')).toContainText('2 below timer resolution');
+        await expect(page.locator('#uploadLatencyEvidenceLine')).not.toContainText('below timer resolution');
+        await expect(page.locator('#unloadedLatencyEvidence')).toContainText('Excluded from RTT and jitter statistics');
+        await expect(page.locator('#timingDetail')).toHaveText('2 RTT samples below timer resolution');
+        const raw = JSON.parse(await page.locator('#rawEvidence').textContent());
+        expect(raw.latencySamples.filter(sample => sample.rttMs === null)).toHaveLength(2);
+        expect(raw.testConfidence.overallScore).toBe(90);
+    });
+
     test(`${path} evidence is lossless, keyboard accessible, and responsive`, async ({ page }) => {
         await page.route('https://unpkg.com/**', route => route.abort());
         await page.goto(path);
@@ -352,8 +389,19 @@ for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
                 futureTelemetry: { zero: 0, disabled: false, missing: null, text: '<img src=x onerror=alert(1)>' }
             });
         });
-        await expect(page.locator('#measurementNotes')).toContainText('Browser timer resolution limited 1 latency sample');
-        await expect(page.locator('#measurementNotes')).toContainText('TURN relay unavailable');
+        const notes = page.locator('#measurementNotes');
+        await expect(notes).toContainText('Browser timer resolution limited 1 latency sample');
+        await expect(notes).toContainText('TURN relay unavailable');
+        await expect(notes.getByRole('listitem')).toHaveCount(2);
+        const terminal = path === '/phosphor.html';
+        await expect(notes.getByRole('heading')).toHaveText(terminal ? 'NOTES 2' : '2 measurement notes');
+        if (path === '/alternate.html') await expect(page.locator('.instrument-summary #measurementNotes')).toBeVisible();
+        for (const [label, section] of [[terminal ? 'RTT' : 'Latency', 'latency'], [terminal ? 'LOSS' : 'Packet loss', 'packet']]) {
+            const button = notes.getByRole('button', { name: `View ${label} details` });
+            await button.press('Enter');
+            await expect(page.locator(`#panel-${section}`)).toBeVisible();
+            await expect(page.locator(`#tab-${section}`)).toBeFocused();
+        }
         await page.getByRole('button', { name: path === '/phosphor.html' ? 'View details' : 'View details ↓', exact: true }).click();
         await page.locator('#tab-latency').click();
         await page.keyboard.press('ArrowRight');
@@ -370,12 +418,17 @@ for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
             for (const theme of ['light', 'dark']) {
                 await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
                 expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+                expect(await notes.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
             }
-            if (path === '/phosphor.html') {
+            if (terminal) {
                 for (const columns of ['132', '40', '80']) {
                     await page.locator('#terminalColumns').selectOption(columns);
                     await expect(page.locator('body')).toHaveAttribute('data-columns', columns);
                     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+                    expect(await notes.locator('li').evaluateAll(rows => rows.every(row =>
+                        row.offsetHeight % 20 === 0 && row.scrollWidth <= row.clientWidth &&
+                        row.lastElementChild.offsetLeft - row.firstElementChild.offsetLeft === 90
+                    ))).toBe(true);
                 }
             }
         }
@@ -385,8 +438,34 @@ for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
             await page.keyboard.press('Escape');
             await expect(page.locator('#detailsWorkspace')).not.toHaveAttribute('open', '');
         }
+        await page.evaluate(() => window.NetspeedEvidence.setResults(null));
+        await expect(notes).toBeHidden();
+        await expect(notes.locator('li')).toHaveCount(0);
     });
 }
+
+test('Phosphor fits an unavailable reading and long failure reason in 40 columns', async ({ page }) => {
+    await page.goto('/phosphor.html');
+    await page.locator('#terminalColumns').selectOption('40');
+    const reason = 'TURN unavailable — ' + 'relay-name'.repeat(6);
+    await page.evaluate(async reason => {
+        await document.fonts.ready;
+        const app = window.NetspeedApp;
+        let finish;
+        app.SpeedTest.setCallbacks = callbacks => { finish = callbacks.onComplete; };
+        app.SpeedTest.start = async () => finish({ packetLoss: { unavailable: true, reason } },
+            { downloadMbps: 800, uploadMbps: 200, latencyUnloadedMs: 1, jitterMs: 0 }, {});
+        await app.startTest();
+    }, reason);
+    await expect(page.locator('#packetLossValue')).toHaveText('-');
+    await expect(page.locator('#packetLossValue .na-marker')).toHaveAttribute('aria-label', 'Not measured');
+    await expect(page.locator('.terminal-metrics tbody tr').first()).toHaveCSS('height', '20px');
+    const notes = page.locator('#measurementNotes');
+    await expect(notes.getByRole('heading')).toHaveText('NOTES 1');
+    await expect(notes).toContainText(reason.replace('—', '-'));
+    expect(await notes.evaluate(n => n.scrollWidth <= n.clientWidth)).toBe(true);
+    expect(JSON.parse(await page.locator('#rawEvidence').textContent()).packetLoss.reason).toBe(reason);
+});
 
 test('Standard measures packet delivery through an actual TURN allocation', async ({ page }) => {
     test.skip(process.env.NETSPEED_E2E_TURN !== '1', 'Requires embedded TURN');
@@ -411,6 +490,8 @@ test('Standard measures packet delivery through an actual TURN allocation', asyn
     expect(result.packetLoss.received).toBeLessThanOrEqual(result.packetLoss.acknowledgementsSent);
     expect(result.packetLoss.acknowledgementsSent).toBeLessThanOrEqual(result.packetLoss.forwardReceived);
     await expect(page.locator('#connectionPath')).toHaveText('TURN relay');
+    await expect(page.locator('#connectionRibbon')).toContainText('TURN relay');
+    await expect(page.locator('#measurementNotes')).not.toContainText('TURN relay');
     expect(errors).toEqual([]);
 });
 

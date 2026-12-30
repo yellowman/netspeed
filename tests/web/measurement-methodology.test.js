@@ -497,7 +497,9 @@ async function testSummaryAndConfidenceParity() {
     websocketLatency[0].timingResolutionLimited = true;
     websocketLatency[0].rttMs = null;
     const limited = hooks.assessTestConfidence(throughputSamples, websocketLatency, packetLoss);
-    assert.equal(limited.metrics.timingAccuracy.accurate, false);
+    assert.deepEqual(limited.metrics.timingAccuracy, {
+        accurate: false, fallbackTiming: false, resolutionLimitedSamples: 1
+    });
     assert.equal(limited.overallScore, 90);
     assert(!limited.warnings.includes('Some measurements used fallback timing'));
     const short = hooks.assessTestConfidence(throughputSamples, [
@@ -513,7 +515,11 @@ async function testSummaryAndConfidenceParity() {
     assert.match(short.warnings.join(' '), /8 of 10 measurable idle RTTs/);
     assert.doesNotMatch(short.warnings.join(' '), /download windows|upload windows/);
     websocketLatency[1].timingSource = 'manual';
-    assert(hooks.assessTestConfidence(throughputSamples, websocketLatency, packetLoss).warnings.includes('Some measurements used fallback timing'));
+    const both = hooks.assessTestConfidence(throughputSamples, websocketLatency, packetLoss);
+    assert(both.warnings.includes('Some measurements used fallback timing'));
+    assert.deepEqual(both.metrics.timingAccuracy, {
+        accurate: false, fallbackTiming: true, resolutionLimitedSamples: 1
+    });
 }
 
 async function main() {

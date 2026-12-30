@@ -3005,8 +3005,8 @@ const SpeedTest = (function() {
             Number.isFinite(packetLoss.reverseAcknowledgementLossPercent) &&
             Number(packetLoss.acknowledgementsSent) > 0;
         const fallbackTiming = hasFallbackTiming(samples, latency);
-        const limited = latency.some(sample => sample.timingResolutionLimited);
-        const timingAccurate = !fallbackTiming && !limited;
+        const resolutionLimitedSamples = latency.filter(sample => sample.timingResolutionLimited).length;
+        const timingAccurate = !fallbackTiming && resolutionLimitedSamples === 0;
 
         let score = 100;
         if (!sampleAdequate) {
@@ -3028,7 +3028,7 @@ const SpeedTest = (function() {
         if (!timingAccurate) {
             score -= 10;
             if (fallbackTiming) warnings.push('Some measurements used fallback timing');
-            if (limited) warnings.push('Browser timer resolution limited some latency samples');
+            if (resolutionLimitedSamples) warnings.push('Browser timer resolution limited some latency samples');
         }
         score = Math.max(0, score);
 
@@ -3055,7 +3055,7 @@ const SpeedTest = (function() {
                     uploadAccepted: uploadLoaded,
                     complete: overlapComplete
                 },
-                timingAccuracy: { accurate: timingAccurate },
+                timingAccuracy: { accurate: timingAccurate, fallbackTiming, resolutionLimitedSamples },
                 packetTest: { completed: packetComplete }
             },
             warnings

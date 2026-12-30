@@ -39,8 +39,30 @@ assert.equal(Evidence.latencyEvidence(input, 'upload').median, null, 'empty cond
 const notes = Evidence.measurementNotes(input).join('\n');
 assert.match(notes, /timer resolution limited 1/);
 assert.match(notes, /TURN relay unavailable/);
-assert.match(notes, /rather than a direct path/);
+assert.doesNotMatch(notes, /Packet delivery used/, 'unavailable delivery must not claim a working relay');
 assert.match(notes, /echo timeout/);
+const measuredRelay = {
+    packetLoss: { lossPercent: 0 }, dataChannelStats: { connectionType: 'relay' }
+};
+assert.deepEqual(Evidence.measurementNotes(measuredRelay), [], 'TURN is the expected packet path');
+assert.equal(Evidence.connectionBranches(measuredRelay)[0].link, 'TURN relay');
+const timed = {
+    ...measuredRelay,
+    latencySamples: Array.from({ length: 20 }, (_, i) => ({
+        condition: 'unloaded', timingResolutionLimited: i < 2, rttMs: i < 2 ? null : 1
+    })),
+    testConfidence: {
+        warnings: ['Browser timer resolution limited some latency samples'],
+        metrics: { sampleCount: { adequate: true } }
+    }
+};
+assert.deepEqual(Evidence.measurementNotes(timed), []);
+assert.equal(Evidence.latencyEvidence(timed, 'unloaded').belowResolution, 2);
+assert.equal(Evidence.latencyEvidence(timed, 'unloaded').accepted, 18);
+timed.testConfidence.warnings.push('Some measurements used fallback timing');
+assert.deepEqual(Evidence.measurementNotes(timed), ['Some measurements used fallback timing']);
+timed.testConfidence.metrics.sampleCount.adequate = false;
+assert.match(Evidence.measurementNotes(timed).join(' '), /limited 2 latency samples/);
 const limitedNotes = Evidence.measurementNotes({
     latencySamples: Array.from({length: 8}, () => ({timingResolutionLimited: true})),
     testConfidence: {warnings: ['Directional packet-loss test incomplete', 'Browser timer resolution limited some latency samples']},
