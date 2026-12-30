@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,49 @@ func TestHandleMetaAdvertisesMeasurementCapabilities(t *testing.T) {
 		got.MeasurementCapabilities.DownloadPayloadParameter != "payload" || got.MeasurementCapabilities.DownloadFramingParameter != "framing" ||
 		len(got.MeasurementCapabilities.HTTPPingMethods) != 2 || !got.MeasurementCapabilities.WarmConnectionPing {
 		t.Fatalf("measurementCapabilities = %#v; want HTTP transport discriminators", got.MeasurementCapabilities)
+	}
+}
+
+type downloadWriteRecorder struct {
+	*httptest.ResponseRecorder
+	writes []int
+}
+
+func (r *downloadWriteRecorder) Write(p []byte) (int, error) {
+	r.writes = append(r.writes, len(p))
+	return r.ResponseRecorder.Write(p)
+}
+
+func TestDownloadStreamsDefaultBeforeGeneratingEntireBody(t *testing.T) {
+	const bodyBytes = 1_000_000
+	s := measurementTestServer(bodyBytes)
+	caps := advertisedMeasurementCapabilities()
+	for _, tc := range []struct {
+		name, query string
+		chunk       int
+	}{
+		{"default", "", 64 << 10},
+		{"negotiated", "&chunkBytes=" + strconv.Itoa(caps.DefaultChunkBytes), 64 << 10},
+		{"explicit-large", "&chunkBytes=1048576", 1 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &downloadWriteRecorder{ResponseRecorder: httptest.NewRecorder()}
+			req := httptest.NewRequest(http.MethodGet, "/__down?bytes=1000000"+tc.query, nil)
+			s.handleDown(rec, req)
+			if rec.Code != http.StatusOK || rec.Body.Len() != bodyBytes || rec.Flushed {
+				t.Fatalf("status=%d bytes=%d flushed=%v", rec.Code, rec.Body.Len(), rec.Flushed)
+			}
+			remaining := bodyBytes
+			for i, n := range rec.writes {
+				if want := min(remaining, tc.chunk); n != want {
+					t.Fatalf("write %d was %d bytes, want %d", i, n, want)
+				}
+				remaining -= n
+			}
+			if remaining != 0 || rec.Header().Get("X-Netspeed-Chunk-Bytes") != strconv.Itoa(tc.chunk) {
+				t.Fatalf("remaining=%d headers=%v", remaining, rec.Header())
+			}
+		})
 	}
 }
 

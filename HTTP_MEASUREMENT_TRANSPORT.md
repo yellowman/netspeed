@@ -38,7 +38,7 @@ failure.
   "downloadFramings": ["fixed", "chunked"],
   "defaultDownloadPayload": "random",
   "defaultDownloadFraming": "fixed",
-  "defaultChunkBytes": 1048576,
+  "defaultChunkBytes": 65536,
   "minimumChunkBytes": 4096,
   "maximumChunkBytes": 1048576,
   "uploadContentEncodings": ["identity"],
@@ -163,8 +163,14 @@ correlation or profile labels.
 | `bytes` | `0` | Exact response-body size from zero through `maxTransferBytes`. |
 | `payload` | `random` | `random` emits a nonrepeating per-request pseudorandom stream; `zero` emits zero-fill. Aliases `pattern` and `fill` are accepted. |
 | `framing` | `fixed` | `fixed` supplies `Content-Length`; `chunked` deliberately omits it and commits streamed framing. Alias `stream` is accepted. |
-| `chunkBytes` | `1048576` | Application write size, bounded from 4 KiB through 1 MiB. |
+| `chunkBytes` | `65536` | Application write size, bounded from 4 KiB through 1 MiB. |
 | `flush` | `true` for `chunked`, otherwise `false` | Flush after every application chunk. `chunked&flush=false` still commits streamed framing once, but avoids a flush syscall per chunk. |
+
+The default 64 KiB write size lets the client start reading a 1 MB response
+while the daemon generates subsequent chunks. With a single 1 MiB write,
+fast readers can drain the response before a loaded latency echo returns.
+An explicit `chunkBytes=1048576` still requests the larger write. This setting
+does not change request byte counts, the window duration or the overlap test.
 
 `chunked` names logical streamed framing. HTTP/1.1 normally represents this with
 chunked transfer coding; HTTP/2 and HTTP/3 represent it with DATA frames and no

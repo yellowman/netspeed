@@ -106,7 +106,7 @@ func LegacySelection() Selection {
 		DownloadBytesKey:          "bytes",
 		DownloadPayload:           PayloadRandom,
 		DownloadFraming:           FramingFixed,
-		DownloadChunkBytes:        DefaultChunkBytes,
+		DownloadChunkBytes:        1 << 20, // Historical default before transport negotiation.
 		UploadPath:                "/__up",
 		UploadEncoding:            "identity",
 		LatencyPath:               "/__down",

@@ -76,7 +76,8 @@ func TestNegotiateLegacyOnlyWhenControlsAreAutomatic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("legacy auto negotiation: %v", err)
 	}
-	if !selection.LegacyFallback || selection.LatencyPath != "/__down" || !selection.LatencyUsesDownload {
+	if !selection.LegacyFallback || selection.DownloadChunkBytes != 1<<20 ||
+		selection.LatencyPath != "/__down" || !selection.LatencyUsesDownload {
 		t.Fatalf("unexpected legacy selection: %#v", selection)
 	}
 
