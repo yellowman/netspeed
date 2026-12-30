@@ -41,6 +41,14 @@ assert.match(notes, /timer resolution limited 1/);
 assert.match(notes, /TURN relay unavailable/);
 assert.match(notes, /rather than a direct path/);
 assert.match(notes, /echo timeout/);
+const limitedNotes = Evidence.measurementNotes({
+    latencySamples: Array.from({length: 8}, () => ({timingResolutionLimited: true})),
+    testConfidence: {warnings: ['Directional packet-loss test incomplete', 'Browser timer resolution limited some latency samples']},
+    packetLoss: { unavailable: true, reason: 'TURN relay is not configured on this server' }
+});
+assert.equal(limitedNotes.length, 2);
+assert.match(limitedNotes.join(' '), /limited 8 latency samples/);
+assert.match(limitedNotes.join(' '), /TURN relay is not configured/);
 assert.deepEqual(Evidence.measurementNotes(null), []);
 assert.deepEqual(Evidence.measurementNotes({}), []);
 assert.ok(Evidence.fields(input.meta).some(([key, value]) => key.endsWith('enabled') && value === 'false'));

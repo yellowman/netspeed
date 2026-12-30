@@ -20,6 +20,7 @@ import (
 	"github.com/yellowman/netspeed/internal/meta"
 	"github.com/yellowman/netspeed/internal/telemetry"
 	"github.com/yellowman/netspeed/internal/webrtc"
+	"github.com/yellowman/netspeed/web"
 )
 
 // Server is the main netspeedd HTTP server.
@@ -239,10 +240,11 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 		mux.Handle("/metrics", control(s.handleMetrics))
 	}
 
+	var files http.Handler = http.HandlerFunc(web.ServeHTTP)
 	if s.cfg.WebDir != "" {
-		files := http.FileServer(http.Dir(s.cfg.WebDir))
-		mux.Handle("/", s.withEndpointDeadline(s.cfg.ControlTimeout, true, true, s.staticFileHandler(files)))
+		files = http.FileServer(http.Dir(s.cfg.WebDir))
 	}
+	mux.Handle("/", s.withEndpointDeadline(s.cfg.ControlTimeout, true, true, s.staticFileHandler(files)))
 }
 
 // staticFileHandler prevents the static fallback from shadowing service routes.
@@ -264,6 +266,8 @@ func (s *Server) Run() error {
 	log.Printf("Starting netspeedd on %s", s.cfg.ListenAddr)
 	if s.cfg.WebDir != "" {
 		log.Printf("Serving static files from %s", s.cfg.WebDir)
+	} else {
+		log.Print("Serving embedded web UI")
 	}
 
 	listenerConfig := DefaultListenerConfig()
@@ -274,8 +278,10 @@ func (s *Server) Run() error {
 		return fmt.Errorf("failed to create listener: %w", err)
 	}
 
-	s.transferLog.start(func(line string) { log.Print(line) })
-	defer s.transferLog.stop()
+	if log.Writer() != io.Discard {
+		s.transferLog.start(func(line string) { log.Print(line) })
+		defer s.transferLog.stop()
+	}
 	if s.cfg.TLSEnabled() {
 		log.Printf("TLS enabled with minimum version TLS 1.2")
 		err = s.httpServer.ServeTLS(listener, "", "")

@@ -2325,6 +2325,11 @@ const SpeedTest = (function() {
                 return result;
             }
 
+            // Absence of this field on an older daemon still requires discovery.
+            if (results.meta?.turnRelayConfigured === false) {
+                results.packetLoss = unavailablePacketResult('TURN relay is not configured on this server');
+                return results.packetLoss;
+            }
             const credResponse = await fetch(apiURL('/api/turn/credentials'), requestOptions({
                 cache: 'no-store',
                 headers: authenticatedHeaders(),
@@ -2924,12 +2929,11 @@ const SpeedTest = (function() {
             (!overlapOnly || sample.loadOverlapped === true)).length;
     }
 
-    function hasImpreciseTiming(samples, latency) {
+    function hasFallbackTiming(samples, latency) {
         for (const sample of samples) {
             if (sample.sampleKind === 'window' && sample.timingSource !== 'aggregate-wall-clock') return true;
         }
         for (const sample of latency) {
-            if (sample.timingResolutionLimited) return true;
             if (sample.timingSource && !['resource-timing', 'websocket-message'].includes(sample.timingSource)) return true;
             if (sample.loadOverlapped && sample.loadTrackingAccurate === false) return true;
         }
@@ -2969,7 +2973,9 @@ const SpeedTest = (function() {
             Number.isFinite(packetLoss.forwardLossPercent) &&
             Number.isFinite(packetLoss.reverseAcknowledgementLossPercent) &&
             Number(packetLoss.acknowledgementsSent) > 0;
-        const timingAccurate = !hasImpreciseTiming(samples, latency);
+        const fallbackTiming = hasFallbackTiming(samples, latency);
+        const limited = latency.some(sample => sample.timingResolutionLimited);
+        const timingAccurate = !fallbackTiming && !limited;
 
         let score = 100;
         if (!sampleAdequate) {
@@ -2990,7 +2996,8 @@ const SpeedTest = (function() {
         }
         if (!timingAccurate) {
             score -= 10;
-            warnings.push('Some measurements used fallback timing');
+            if (fallbackTiming) warnings.push('Some measurements used fallback timing');
+            if (limited) warnings.push('Browser timer resolution limited some latency samples');
         }
         score = Math.max(0, score);
 
@@ -3277,7 +3284,7 @@ const SpeedTest = (function() {
             while (isPaused) await resumed;
             if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
             emitStageChange('packet-loss', 'running');
-            if (callbacks.onProgress) callbacks.onProgress('packet-loss', 0);
+            if (callbacks.onProgress && meta.turnRelayConfigured !== false) callbacks.onProgress('packet-loss', 0);
             const packetResult = await runPacketLossTest();
             if (packetResult?.unavailable) {
                 emitStageChange('packet-loss', 'unavailable', {

@@ -126,6 +126,18 @@ capabilities
 web interfaces
 --------------
 
+Run `netspeedd` by itself to serve the current Standard, Observatory and
+Phosphor pages on port 8080. All three pages, styles, scripts, the Glass TTY
+font, logo, favicon and a small Natural Earth overview map are built into
+the binary. Rebuild the daemon after editing these assets. For live web
+development, `-web-dir ./web` or `NETSPEEDD_WEB_DIR` overrides the entire
+bundled site. An older directory will serve an older page.
+
+The daemon runs quietly by default. Add `-log` for request and service
+logs on stderr. Startup and shutdown failures remain visible. TURN is a
+separate option. Use `netspeedd -embedded-turn` for a browser on the same
+machine. See the TURN section for remote browsers.
+
 Standard opens with a single **Run test** control. During a test the dial
 shows progress through the measurement stages. The results view puts download,
 upload, idle latency, jitter, and packet loss together above the detailed plots.
@@ -180,7 +192,7 @@ quick start
 make
 
 # serve the included web UI on HTTP localhost
-./bin/netspeedd -web-dir ./web
+./bin/netspeedd
 
 # open http://localhost:8080 or run the CLI
 ./bin/netspeed http://localhost:8080
@@ -253,8 +265,7 @@ running the daemon
 ./bin/netspeedd \
   -listen 127.0.0.1:8080 \
   -hostname speed.example.com \
-  -colo PDX \
-  -web-dir ./web
+  -colo PDX
 
 # direct TLS mode
 ./bin/netspeedd \
@@ -283,7 +294,7 @@ export NETSPEEDD_MAX_CONCURRENT_TRANSFERS=128
 export NETSPEEDD_MAX_CONCURRENT_TRANSFERS_PER_CLIENT=12
 export NETSPEEDD_CLIENT_BANDWIDTH_QUOTA_BYTES=$((250 * 1024 * 1024 * 1024))
 export NETSPEEDD_CLIENT_BANDWIDTH_QUOTA_WINDOW=1h
-./bin/netspeedd -web-dir ./web
+./bin/netspeedd
 ```
 
 The CLI sends the token with every service request:
@@ -373,6 +384,8 @@ A STUN-only server list does not require a shared secret:
 ```bash
 NETSPEEDD_TURN_SERVERS='stun:stun.example.com:3478' ./bin/netspeedd
 ```
+
+The `turnRelayConfigured` field in `/meta` lets clients skip credential discovery when no relay is configured. It does not guarantee that the relay is reachable. Clients still request credentials from older servers that omit the field.
 
 The bundled packet-test clients force TURN relay and report packet loss as
 unavailable for STUN-only configuration; custom direct-ICE clients can use the
@@ -654,7 +667,7 @@ Set `NETSPEED_BROWSER=/usr/local/bin/chrome` if Chromium is not found automatica
 
 The browser warms each available HTTP connection with up to 32 KB, bounded by 100 KB per direction. Calibration sizes, sustained windows and the loaded-probe quorum are unchanged. During a window, native clients show a running rate from completed, verified transfers at most ten times per second. The final sample includes drain time. Slow terminals can skip intermediate updates without blocking the network workers.
 
-On successful downloads, uploads and HTTP probes, `netspeedd` appends the measurement details to the access record. One writer handles up to 256 queued records (1 MB total). Overflow and oversized records use synchronous logging. Error logging is unchanged.
+With `-log` enabled, on successful downloads, uploads and HTTP probes, `netspeedd` appends the measurement details to the access record. One writer handles up to 256 queued records (1 MB total). Overflow and oversized records use synchronous logging. Error logging is unchanged.
 
 ## Native client progress
 

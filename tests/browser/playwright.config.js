@@ -20,7 +20,6 @@ module.exports = {
         command: [
             'go run ./cmd/netspeedd',
             '--listen 127.0.0.1:18765',
-            '--web-dir ./web',
             '--cors=false',
             '--max-bytes 16777216',
             '--max-transfers 64',

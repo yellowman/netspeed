@@ -27,6 +27,7 @@ type Meta struct {
 	MeasurementProtocolVersion      int                           `json:"measurementProtocolVersion,omitempty"`
 	UploadReceiptVersion            int                           `json:"uploadReceiptVersion,omitempty"`
 	PacketLossFrameVersion          int                           `json:"packetLossFrameVersion,omitempty"`
+	TurnRelayConfigured             *bool                         `json:"turnRelayConfigured,omitempty"`
 	MeasurementCapabilities         *measurementhttp.Capabilities `json:"measurementCapabilities,omitempty"`
 	MeasurementSelection            *measurementhttp.Selection    `json:"measurementSelection,omitempty"`
 }

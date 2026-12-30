@@ -232,6 +232,7 @@ func addVary(header http.Header, value string) {
 // middleware. Its deferred log runs even when recovery aborts a committed HTTP/1
 // stream with http.ErrAbortHandler.
 func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
+	quiet := log.Writer() == io.Discard
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		s.metrics.httpRequests.Add(1)
@@ -239,6 +240,11 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		defer s.metrics.httpActive.Add(-1)
 
 		tracked := newResponseWriter(w)
+		if quiet {
+			tracked.quiet = true
+			next.ServeHTTP(tracked, r)
+			return
+		}
 		defer func() {
 			client := "unknown"
 			if s.clientAddress != nil {
@@ -267,7 +273,9 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 // synchronous log writes, one of them while still holding a transfer slot.
 func logMeasurement(w http.ResponseWriter, format string, args ...any) {
 	if tracked, ok := w.(*responseWriter); ok {
-		tracked.measurement = fmt.Sprintf(format, args...)
+		if !tracked.quiet {
+			tracked.measurement = fmt.Sprintf(format, args...)
+		}
 		return
 	}
 	log.Printf(format, args...)
@@ -321,6 +329,7 @@ type responseWriter struct {
 	bytesWritten int64
 	committed    bool
 	measurement  string
+	quiet        bool
 }
 
 func newResponseWriter(w http.ResponseWriter) *responseWriter {

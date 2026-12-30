@@ -33,6 +33,7 @@ type ClientMeta struct {
 	MeasurementProtocolVersion      int                      `json:"measurementProtocolVersion"`
 	UploadReceiptVersion            int                      `json:"uploadReceiptVersion"`
 	PacketLossFrameVersion          int                      `json:"packetLossFrameVersion"`
+	TurnRelayConfigured             bool                     `json:"turnRelayConfigured"`
 	MeasurementCapabilities         *MeasurementCapabilities `json:"measurementCapabilities,omitempty"`
 }
 

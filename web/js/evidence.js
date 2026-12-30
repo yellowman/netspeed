@@ -36,10 +36,17 @@
 
     function measurementNotes(data) {
         if (!data) return [];
-        const notes = [...(data.testConfidence?.warnings || []).map(String)];
         const limited = (data.latencySamples || []).filter(sample => sample.timingResolutionLimited).length || data.httpTransport?.latency?.webSocket?.timingResolutionLimitedMessages || 0;
-        if (limited) notes.push(`Browser timer resolution limited ${limited} latency sample${limited === 1 ? '' : 's'}; excluded from RTT statistics.`);
-        if (data.packetLoss?.unavailable) notes.push(`Packet delivery not measured: ${data.packetLoss.reason || 'packet path unavailable'}.`);
+        const notes = (data.testConfidence?.warnings || []).map(String).filter(warning => {
+            if (data.packetLoss?.unavailable && warning === 'Directional packet-loss test incomplete') return false;
+            if (limited && warning === 'Browser timer resolution limited some latency samples') return false;
+            return true;
+        });
+        if (limited) notes.push(`Browser timer resolution limited ${limited} latency sample${limited === 1 ? '' : 's'}. Excluded from RTT statistics.`);
+        if (data.packetLoss?.unavailable) {
+            const reason = data.packetLoss.reason || 'Packet path unavailable';
+            notes.push(`Packet delivery was not measured. ${reason.replace(/\.$/, '')}.`);
+        }
         if (data.dataChannelStats?.connectionType === 'relay') notes.push('Packet delivery used a TURN relay rather than a direct path.');
         if (data.httpTransport?.latency?.fallbackUsed) notes.push(`Latency used HTTP fallback: ${data.httpTransport.latency.fallbackReason || 'WebSocket unavailable'}.`);
         if (data.error) notes.push(`Test incomplete: ${data.error.message || data.error}.`);

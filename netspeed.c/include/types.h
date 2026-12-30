@@ -274,6 +274,7 @@ typedef struct {
     int measurement_protocol_version;
     int upload_receipt_version;
     int packet_loss_frame_version;
+    bool turn_relay_unconfigured;
     measurement_capabilities_t measurement_capabilities;
     measurement_selection_t measurement_selection;
     bool measurement_selection_present;

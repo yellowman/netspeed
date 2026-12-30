@@ -62,6 +62,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	clientMeta.UploadReceiptVersion = protocol.UploadReceiptVersion
 	clientMeta.PacketLossFrameVersion = protocol.PacketLossFrameVersion
 	clientMeta.MeasurementCapabilities = advertisedMeasurementCapabilities()
+	clientMeta.TurnRelayConfigured = s.cfg.TurnSecret != "" && s.hasTURNServer()
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -414,6 +415,16 @@ type TurnCredentialsResponse struct {
 	Realm      string   `json:"realm"`
 }
 
+func (s *Server) hasTURNServer() bool {
+	for _, raw := range s.cfg.TurnServers {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:") {
+			return true
+		}
+	}
+	return false
+}
+
 // handleTurnCredentials handles GET /api/turn/credentials.
 func (s *Server) handleTurnCredentials(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -431,14 +442,7 @@ func (s *Server) handleTurnCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ICE servers not configured", http.StatusServiceUnavailable)
 		return
 	}
-	hasTURN := false
-	for _, raw := range s.cfg.TurnServers {
-		lower := strings.ToLower(strings.TrimSpace(raw))
-		if strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:") {
-			hasTURN = true
-			break
-		}
-	}
+	hasTURN := s.hasTURNServer()
 	if hasTURN && s.cfg.TurnSecret == "" {
 		http.Error(w, "TURN credentials are not configured", http.StatusServiceUnavailable)
 		return

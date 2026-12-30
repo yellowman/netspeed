@@ -25,7 +25,7 @@ try {
     const build = spawnSync(process.env.GO || 'go', ['build', '-o', daemonPath, './cmd/netspeedd'], { cwd: root, encoding: 'utf8', timeout: 120000 });
     if (build.error || build.status !== 0) throw new Error(`daemon build failed: ${build.error || build.stderr}`);
     // Run the binary directly so teardown owns the daemon, not a go-run parent.
-    daemon = spawn(daemonPath, ['--listen', `127.0.0.1:${port}`, '--web-dir', './web', '--cors=false', '--max-bytes', '16777216', '--max-transfers', '64', '--max-client-transfers', '16', '--client-quota-bytes', '0'], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
+    daemon = spawn(daemonPath, ['--listen', `127.0.0.1:${port}`, '--cors=false', '--max-bytes', '16777216', '--max-transfers', '64', '--max-client-transfers', '16', '--client-quota-bytes', '0'], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
     daemon.stderr.on('data', chunk => { daemonLog += chunk; });
     const deadline = Date.now() + 120000;
     for (;;) {

@@ -46,8 +46,10 @@ before the daemon's authentication middleware runs.
 The simplest configuration is:
 
 ```bash
-./netspeedd -web-dir ./web
+./netspeedd
 ```
+
+The default site is embedded. Use `-web-dir ./web` only to override it with local files. Add `-log` for console logging.
 
 A reverse proxy can also serve the static UI and proxy the daemon routes on the
 same origin.

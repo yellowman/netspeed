@@ -960,35 +960,14 @@
             elements.serverDistance.textContent = `${Math.round(distance)} km`;
         }
 
-        // Standard can measure without waiting for the optional map library.
-        if (document.body.dataset.interface === 'standard' && serverLocation?.lat != null &&
-            serverLocation.lon != null && typeof L === 'undefined' && !state.mapRequested) {
-            state.mapRequested = true;
-            const workspace = document.querySelector('#detailsWorkspace');
-            const loadMap = () => {
-                if (!workspace.open) return;
-                workspace.removeEventListener('toggle', loadMap);
-                const sheet = document.createElement('link');
-                sheet.rel = 'stylesheet';
-                sheet.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-                const script = document.createElement('script');
-                script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-                script.onload = updateServerInfo;
-                script.onerror = () => { elements.mapContainer.textContent = 'Map unavailable.'; };
-                document.head.append(sheet, script);
-            };
-            workspace.addEventListener('toggle', loadMap);
-            loadMap();
-        }
-
         // Only render map once (don't reset on each test start)
-        if (elements.mapContainer && (typeof L !== 'undefined' || document.body.dataset.interface === 'phosphor') && serverLocation && (serverLocation.lat != null && serverLocation.lon != null) && !state.mapRendered) {
+        if (elements.mapContainer && serverLocation && (serverLocation.lat != null && serverLocation.lon != null) && !state.mapRendered) {
             const clientLat = state.meta.latitude;
             const clientLon = state.meta.longitude;
             const hasClientLocation = (clientLat != null && clientLon != null) && (clientLat !== 0 || clientLon !== 0);
 
             if (hasClientLocation) {
-                renderMapWithBothLocations(
+                renderMap(
                     serverLocation.lat, serverLocation.lon, serverLocation.city,
                     clientLat, clientLon
                 );
@@ -1010,111 +989,58 @@
         elements.mapContainer.textContent = lines.join('\n');
     }
 
-    /**
-     * Render map showing server location only (using Leaflet)
-     */
-    function renderMap(lat, lon, label) {
-        if (!elements.mapContainer) return;
-        if (document.body.dataset.interface === 'phosphor') return terminalLocations(lat, lon);
-        if (typeof L === 'undefined') {
-            elements.mapContainer.textContent = 'Map unavailable. Location details remain available above.';
-            return;
+    // Use longitude and negative latitude as the SVG coordinates. Repeat the
+    // overview across the dateline so the route always takes the short arc.
+    function renderMap(lat, lon, label, clientLat, clientLon) {
+        const container = elements.mapContainer;
+        if (!container || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        if (document.body.dataset.interface === 'phosphor') {
+            return terminalLocations(lat, lon, clientLat, clientLon);
         }
-        // Clear container and create map div
-        elements.mapContainer.innerHTML = '<div id="leaflet-map" style="width:100%;height:100%"></div>';
-
-        const map = L.map('leaflet-map', {
-            zoomControl: false,
-            attributionControl: false
-        }).setView([lat, lon], 8);
-
-        // Add tile layer (dark theme compatible)
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-            maxZoom: 19
-        }).addTo(map);
-
-        // Server marker (blue)
-        const serverIcon = L.divIcon({
-            className: 'map-marker server-marker',
-            html: '<div class="marker-dot server"></div>',
-            iconSize: [12, 12],
-            iconAnchor: [6, 6]
-        });
-
-        L.marker([lat, lon], { icon: serverIcon })
-            .bindTooltip(label, { permanent: false, direction: 'top' })
-            .addTo(map);
-
-        state.leafletMap = map;
-    }
-
-    /**
-     * Render map showing both server and client locations (using Leaflet)
-     */
-    function renderMapWithBothLocations(serverLat, serverLon, serverLabel, clientLat, clientLon) {
-        if (!elements.mapContainer) return;
-        if (document.body.dataset.interface === 'phosphor') return terminalLocations(serverLat, serverLon, clientLat, clientLon);
-        if (typeof L === 'undefined') {
-            elements.mapContainer.textContent = 'Map unavailable. Location details remain available above.';
-            return;
+        const both = Number.isFinite(clientLat) && Number.isFinite(clientLon);
+        const dx = both ? ((clientLon - lon + 540) % 360) - 180 : 0;
+        const dy = both ? lat - clientLat : 0;
+        const cx = lon + dx / 2, cy = -lat + dy / 2;
+        const span = Math.max(40, Math.abs(dx) * 1.3, Math.abs(dy) * 2.6);
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', (both ? 'Client and server near ' : 'Server near ') + (label || 'the marked location'));
+        const add = (tag, attributes) => {
+            const element = document.createElementNS(svg.namespaceURI, tag);
+            for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+            svg.append(element);
+            return element;
+        };
+        for (const x of [-540, -180, 180]) {
+            add('image', { href: 'img/world.svg', x, y: -90, width: 360, height: 180 });
         }
-        // Clear container and create map div
-        elements.mapContainer.innerHTML = '<div id="leaflet-map" style="width:100%;height:100%"></div>';
-
-        const map = L.map('leaflet-map', {
-            zoomControl: false,
-            attributionControl: false
+        if (both) {
+            add('line', { x1: lon, y1: -lat, x2: lon + dx, y2: -lat + dy,
+                stroke: '#80adf6', 'stroke-width': 2, 'stroke-dasharray': '4 5', 'vector-effect': 'non-scaling-stroke' });
+        }
+        const points = [[lon, -lat, label || 'Server', '#899aff']];
+        if (both) points.push([lon + dx, -lat + dy, 'You', '#00eee4']);
+        const markers = points.map(([x, y, text, fill]) => {
+            const point = add('circle', { cx: x, cy: y, fill, stroke: '#101d29', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' });
+            const title = document.createElementNS(svg.namespaceURI, 'title');
+            title.textContent = text;
+            point.append(title);
+            return point;
         });
 
-        // Add tile layer (dark theme compatible)
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-            maxZoom: 19
-        }).addTo(map);
-
-        // Server marker (blue)
-        const serverIcon = L.divIcon({
-            className: 'map-marker server-marker',
-            html: '<div class="marker-dot server"></div>',
-            iconSize: [12, 12],
-            iconAnchor: [6, 6]
-        });
-
-        // Client marker (green)
-        const clientIcon = L.divIcon({
-            className: 'map-marker client-marker',
-            html: '<div class="marker-dot client"></div>',
-            iconSize: [12, 12],
-            iconAnchor: [6, 6]
-        });
-
-        const serverMarker = L.marker([serverLat, serverLon], { icon: serverIcon })
-            .bindTooltip(`Server: ${serverLabel}`, { permanent: false, direction: 'top' })
-            .addTo(map);
-
-        const clientMarker = L.marker([clientLat, clientLon], { icon: clientIcon })
-            .bindTooltip('You', { permanent: false, direction: 'top' })
-            .addTo(map);
-
-        // Fit bounds to show both markers with padding
-        const bounds = L.latLngBounds([
-            [serverLat, serverLon],
-            [clientLat, clientLon]
-        ]);
-        // maxZoom 8 keeps view at ~1000+ sq miles minimum (avoids too tight zoom)
-        map.fitBounds(bounds, { padding: [30, 30], maxZoom: 8 });
-
-        // Draw a line between them
-        const mapLinkColor = getComputedStyle(document.body)
-            .getPropertyValue('--color-map-link')
-            .trim() || '#80adf6';
-        L.polyline([[clientLat, clientLon], [serverLat, serverLon]], {
-            color: mapLinkColor,
-            weight: 2,
-            opacity: 0.6,
-            dashArray: '5, 10'
-        }).addTo(map);
-
-        state.leafletMap = map;
+        const zoom = document.createElement('button');
+        zoom.type = 'button';
+        const frame = world => {
+            const width = world ? 360 : span;
+            const height = width / 2;
+            const top = Math.max(-90, Math.min(90 - height, cy - height / 2));
+            svg.setAttribute('viewBox', [cx - width / 2, top, width, height].join(' '));
+            markers.forEach((point, index) => point.setAttribute('r', width * (index ? .011 : .017)));
+            zoom.textContent = world ? 'Zoom in' : 'World';
+            zoom.onclick = () => frame(!world);
+        };
+        frame(false);
+        container.replaceChildren(svg, zoom);
     }
 
     /**
@@ -2235,7 +2161,7 @@
         const c = results.coords;
         if (c && elements.mapContainer && (c.serverLat !== 0 || c.serverLon !== 0)) {
             if (c.clientLat !== 0 || c.clientLon !== 0) {
-                renderMapWithBothLocations(c.serverLat, c.serverLon, results.server || 'Server',
+                renderMap(c.serverLat, c.serverLon, results.server || 'Server',
                                            c.clientLat, c.clientLon);
             } else {
                 renderMap(c.serverLat, c.serverLon, results.server || 'Server');

@@ -243,8 +243,9 @@ body:not([data-interface="phosphor"]) .measurement-notes { padding: 8px 16px; ba
 #eventHistory { max-height: 360px; overflow: auto; }
 body[data-interface="phosphor"] .event-line { font: inherit; grid-template-columns: 9ch minmax(0, 1fr); gap: 1ch; }
 body[data-interface="phosphor"] .event-line time { overflow-wrap: anywhere; }
-body:not([data-interface="phosphor"]) .connection-map .leaflet-tile-pane { filter: grayscale(.85) saturate(.25); }
-body:not([data-interface="phosphor"]) .connection-map .leaflet-control { font-size: 10px; }
+.connection-map { position: relative; }
+.connection-map svg { width: 100%; height: 100%; background: #101d29; }
+.connection-map button { position: absolute; bottom: 10px; right: 10px; border-radius: 4px; padding: 4px 9px; background: #101d29; color: white; border: 1px solid #53687b; font: 12px var(--font); }
 /* Observatory is a compact acquisition console, not the Standard hero plus a sidebar. */
 .instrument-readout { display: grid; grid-template-columns: 1.2fr 1.2fr 1.2fr .8fr .8fr; gap: 24px; padding: 24px 0; }
 .instrument-readout .metric-reading { margin-top: 8px; font: 32px/1.2 var(--mono); letter-spacing: -.04em; flex-wrap: wrap; overflow-wrap: anywhere; }

@@ -105,7 +105,7 @@ type Config struct {
 	EmbeddedTurnPort     string
 	EmbeddedTurnMaxMbps  int64
 
-	// WebDir is the path to the directory containing static web files.
+	// WebDir optionally replaces the built-in site with a directory on disk.
 	WebDir string
 }
 

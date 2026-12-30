@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -65,7 +66,8 @@ func main() {
 		embeddedTurnAddr   = flag.String("embedded-turn-addr", "", "Embedded TURN listen address (default 127.0.0.1:3478)")
 		embeddedTurnIP     = flag.String("embedded-turn-ip", "", "Public relay IP required for non-loopback TURN")
 		embeddedTurnMbps   = flag.Int64("embedded-turn-max-mbps", 0, "Embedded TURN combined UDP rate ceiling")
-		webDir             = flag.String("web-dir", "", "Directory containing static web files")
+		webDir             = flag.String("web-dir", "", "Override the embedded web UI with files from this directory")
+		consoleLog         = flag.Bool("log", false, "Log daemon activity and requests to stderr")
 		showVersion        = flag.Bool("version", false, "Show version information")
 	)
 
@@ -81,11 +83,17 @@ func main() {
 		return
 	}
 
+	// Keep fatal startup and shutdown diagnostics visible in quiet mode.
+	diagnostics := log.New(os.Stderr, "", log.LstdFlags)
+	if !*consoleLog {
+		log.SetOutput(io.Discard)
+	}
+
 	flagsSet := make(map[string]bool)
 	flag.Visit(func(value *flag.Flag) { flagsSet[value.Name] = true })
 	cfg, err := config.FromEnv()
 	if err != nil {
-		log.Fatalf("Invalid environment configuration: %v", err)
+		diagnostics.Fatalf("Invalid environment configuration: %v", err)
 	}
 
 	setStringFlag(flagsSet, "listen", &cfg.ListenAddr, *listenAddr)
@@ -108,7 +116,7 @@ func main() {
 	}
 	setStringFlag(flagsSet, "locations", &cfg.LocationsFile, *locationsFile)
 	if flagsSet["geoip-asn-db"] && flagsSet["geoip-db"] {
-		log.Fatal("--geoip-asn-db and deprecated --geoip-db cannot be used together")
+		diagnostics.Fatal("--geoip-asn-db and deprecated --geoip-db cannot be used together")
 	}
 	setStringFlag(flagsSet, "geoip-asn-db", &cfg.GeoIPASNDatabasePath, *geoipASNDB)
 	if flagsSet["geoip-db"] {
@@ -196,7 +204,7 @@ func main() {
 	setStringFlag(flagsSet, "web-dir", &cfg.WebDir, *webDir)
 
 	if err := cfg.Validate(); err != nil {
-		log.Fatalf("Invalid configuration: %v", err)
+		diagnostics.Fatalf("Invalid configuration: %v", err)
 	}
 
 	var turnServer *turnserver.Server
@@ -210,7 +218,7 @@ func main() {
 			MaxCredentialTTL: cfg.MaxTurnTTL,
 		})
 		if err != nil {
-			log.Fatalf("Failed to start embedded TURN server: %v", err)
+			diagnostics.Fatalf("Failed to start embedded TURN server: %v", err)
 		}
 		turnServer.Start()
 		cfg.TurnSecret = turnServer.Secret()
@@ -219,7 +227,7 @@ func main() {
 		host, port, err := net.SplitHostPort(turnServer.ListenAddr())
 		if err != nil {
 			_ = turnServer.Close()
-			log.Fatalf("Invalid embedded TURN listener address: %v", err)
+			diagnostics.Fatalf("Invalid embedded TURN listener address: %v", err)
 		}
 		advertisedIP := cfg.EmbeddedTurnPublicIP
 		if advertisedIP == "" {
@@ -239,7 +247,7 @@ func main() {
 		if turnServer != nil {
 			_ = turnServer.Close()
 		}
-		log.Fatalf("Failed to create server: %v", err)
+		diagnostics.Fatalf("Failed to create server: %v", err)
 	}
 	if turnServer != nil {
 		daemon.SetRelayStatsProvider(turnServer)
@@ -260,23 +268,23 @@ func main() {
 		if shutdownErr != nil {
 			// Do not close shared dependencies out from under handlers that failed
 			// to drain before the deadline. Process exit will terminate them.
-			log.Printf("HTTP shutdown did not drain cleanly: %v", shutdownErr)
+			diagnostics.Printf("HTTP shutdown did not drain cleanly: %v", shutdownErr)
 		}
 		httpDrained := shutdownErr == nil || (!errors.Is(shutdownErr, context.DeadlineExceeded) && !errors.Is(shutdownErr, context.Canceled))
 		if httpDrained && turnServer != nil {
 			if err := turnServer.Close(); err != nil {
-				log.Printf("TURN shutdown error: %v", err)
+				diagnostics.Printf("TURN shutdown error: %v", err)
 			}
 		}
 	case runErr := <-errorChannel:
-		if runErr != nil {
-			log.Printf("Server stopped with error: %v", runErr)
-		}
 		if err := daemon.Close(); err != nil {
-			log.Printf("Server resource cleanup error: %v", err)
+			diagnostics.Printf("Server resource cleanup error: %v", err)
 		}
 		if turnServer != nil {
 			_ = turnServer.Close()
+		}
+		if runErr != nil {
+			diagnostics.Fatalf("Server stopped with error: %v", runErr)
 		}
 	}
 }

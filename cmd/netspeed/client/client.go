@@ -230,7 +230,9 @@ func (c *Client) Run(ctx context.Context) (*Results, error) {
 	}
 
 	// Run packet loss test
-	if !c.cfg.SkipPacketLoss {
+	if !c.cfg.SkipPacketLoss && meta.TurnRelayConfigured != nil && !*meta.TurnRelayConfigured {
+		results.PacketLoss = &PacketLossResult{Unavailable: true, Reason: "TURN relay is not configured on this server"}
+	} else if !c.cfg.SkipPacketLoss {
 		if c.cfg.liveWindows {
 			c.cfg.OnProgress("packet path", 0, 1, 0)
 		}
