@@ -92,7 +92,7 @@ class ProtocolHandler(BaseHTTPRequestHandler):
         cache_control: str = "private, no-store",
         extra_headers: dict[str, str] | None = None,
     ) -> None:
-        body = json.dumps(value, separators=(",", ":")).encode()
+        body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", cache_control)
@@ -378,7 +378,7 @@ class ProtocolHandler(BaseHTTPRequestHandler):
                 "asOrganization": "",
                 "colo": "local",
                 "country": "US",
-                "city": "",
+                "city": "M\u00fcnchen \u2014 \U0001f30d",
                 "region": "",
                 "postalCode": "",
                 "latitude": 0,
@@ -532,6 +532,7 @@ def run_client(
     label: str = "client",
     provider: str | None = None,
     extra_args: list[str] | None = None,
+    require_ascii: bool = False,
 ) -> dict[str, object]:
     command = command_for(binary, server_url, direction, provider, extra_args)
     completed = subprocess.run(command, text=True, capture_output=True, timeout=45)
@@ -540,6 +541,8 @@ def run_client(
             f"{label} {direction} run failed ({completed.returncode})\n"
             f"command: {command!r}\nstdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
         )
+    if require_ascii:
+        assert completed.stdout.isascii()
     try:
         payload = json.loads(completed.stdout)
     except json.JSONDecodeError as exc:
@@ -586,6 +589,7 @@ def validate(payload: dict[str, object], direction: str) -> None:
     assert advertised["httpPingPath"] == PING_PATH
     assert advertised["webSocketPingPath"] == WEBSOCKET_PING_PATH
     assert advertised["webSocketPingProtocol"] == WEBSOCKET_PING_PROTOCOL
+    assert meta["city"] == "M\u00fcnchen \u2014 \U0001f30d"
     assert advertised["webSocketPingPayloadBytes"] == WEBSOCKET_PING_PAYLOAD_BYTES
 
     selection = meta["measurementSelection"]
@@ -673,7 +677,7 @@ def main() -> int:
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_port}"
-        validate(run_client(binary, url, "download", provider="netspeed"), "download")
+        validate(run_client(binary, url, "download", provider="netspeed", require_ascii=True), "download")
         validate(run_client(binary, url, "upload", provider="auto"), "upload")
 
         command = command_for(binary, url, "download", "netspeed")
@@ -688,6 +692,15 @@ def main() -> int:
         assert "requests=" in fields["Download window 1"]
         assert "min=" in fields["Download 1MB"] and "max=" in fields["Idle RTT"]
         assert "Download RTT" in fields and "Confidence" in fields
+        assert fields["Provider"] == "netspeed" and fields["Contract"] == "netspeed-verified-v2"
+        assert fields["Packet topology"] == "server-peer"
+        assert fields["City"] == r"M\u00fcnchen - \ud83c\udf0d"
+        assert "request_bytes=" in fields["Download window 1"]
+        assert "bytes=" in fields["Download total"]
+        assert "p90=" in fields["Download RTT"] and "median=" in fields["Idle RTT"]
+        assert fields["Upload RTT"] == "N/A" and "Upload delay" not in fields
+        assert "reused=" in fields["RTT probes"]
+        assert "Directional packet-loss test incomplete" not in plain.stdout.decode("ascii")
 
         explicit = run_client(
             binary,

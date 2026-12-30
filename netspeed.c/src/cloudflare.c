@@ -1,5 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cloudflare.h"
+#include "json.h"
+#include "report.h"
+#include "timing.h"
 
 #include <curl/curl.h>
 #include <ctype.h>
@@ -45,6 +48,9 @@ typedef struct {
     bool provider_explicit;
     bool json;
     bool quiet;
+    bool verbose;
+    int64_t started_ms;
+    double started;
     bool csv;
     bool quick;
     bool download_only;
@@ -176,6 +182,10 @@ typedef struct {
     double mbps;
     uint64_t window_bytes;
     double window_seconds;
+    int workers;
+    size_t request_bytes;
+    size_t warmup_bytes;
+    double warmup_mbps;
     doubles samples;
     const char *evidence;
     char error[256];
@@ -1109,6 +1119,8 @@ static int parse_provider(cf_options *options, int *argc, char ***argv)
         } else if (strcmp(argument, "--json") == 0 ||
                    strcmp(argument, "-j") == 0) {
             options->json = true;
+        } else if (strcmp(argument, "--verbose") == 0 || strcmp(argument, "-v") == 0) {
+            options->verbose = true;
         } else if (strcmp(argument, "--quiet") == 0) {
             options->quiet = true;
         } else if (strcmp(argument, "--csv") == 0 ||
@@ -2183,6 +2195,10 @@ static speed_result direction(const cf_options *options,
     result.available = true;
     result.window_bytes = state.completed;
     result.window_seconds = seconds;
+    result.workers = workers;
+    result.request_bytes = chunk;
+    result.warmup_bytes = warmup_bytes;
+    result.warmup_mbps = estimate;
     result.mbps = (double)state.completed * 8.0 / seconds / 1000000.0;
     result.samples = state.samples;
     result.evidence = upload ? "client-observed-complete-body"
@@ -2207,7 +2223,7 @@ done:if(c.sender_dc>0)rtcDeleteDataChannel(c.sender_dc);if(c.receiver_dc>0)rtcDe
 static packet_result loopback(const cf_options*o){(void)o;packet_result r={0};snprintf(r.reason,sizeof(r.reason),"C client was built without libdatachannel");return r;}
 #endif
 
-static void json_string(const char *value)
+static void cf_json_string(const char *value)
 {
     putchar('"');
     const unsigned char *cursor = (const unsigned char *)(value ? value : "");
@@ -2221,7 +2237,11 @@ static void json_string(const char *value)
         case '\r': fputs("\\r", stdout); break;
         case '\t': fputs("\\t", stdout); break;
         default:
-            if (*cursor < 0x20) {
+            if (*cursor >= 0x80) {
+                char escaped[13];
+                cursor += json_escape_scalar((const char *)cursor, escaped) - 1;
+                fputs(escaped, stdout);
+            } else if (*cursor < 0x20 || *cursor == 0x7f) {
                 printf("\\u%04x", *cursor);
             } else {
                 putchar(*cursor);
@@ -2263,12 +2283,12 @@ static void print_latency_json(const latency_result *result)
            result->server_timing_adjusted_samples);
     for (int index = 0; index < result->protocol_count; index++) {
         if (index) putchar(',');
-        json_string(result->protocols[index]);
+        cf_json_string(result->protocols[index]);
     }
     putchar(']');
     if (!result->available && result->error[0]) {
         fputs(",\"error\":", stdout);
-        json_string(result->error);
+        cf_json_string(result->error);
     }
     putchar('}');
 }
@@ -2283,10 +2303,10 @@ static void print_speed_json(const speed_result *result, const char *fallback_ev
     fputs(",\"samplesMbps\":", stdout);
     json_doubles(&result->samples);
     fputs(",\"evidence\":", stdout);
-    json_string(result->evidence ? result->evidence : fallback_evidence);
+    cf_json_string(result->evidence ? result->evidence : fallback_evidence);
     if (!result->available && result->error[0]) {
         fputs(",\"error\":", stdout);
-        json_string(result->error);
+        cf_json_string(result->error);
     }
     putchar('}');
 }
@@ -2294,47 +2314,47 @@ static void print_speed_json(const speed_result *result, const char *fallback_ev
 static void print_transport_json(const cf_transport *transport)
 {
     fputs("{\"capabilitySource\":", stdout);
-    json_string(transport->capability_source);
+    cf_json_string(transport->capability_source);
     printf(",\"providerDefaultsOnly\":%s,"
            "\"privateTransportDiscriminatorsSent\":%s,"
            "\"compatibilityQueryParameters\":["
            "\"attempt\",\"bytes\",\"compat\",\"during\",\"id\",\"seq\"],",
            transport->provider_defaults_only ? "true" : "false",
            transport->private_transport_discriminators_sent ? "true" : "false");
-    fputs("\"downloadPath\":", stdout); json_string(transport->download_path);
-    fputs(",\"uploadPath\":", stdout); json_string(transport->upload_path);
-    fputs(",\"latencyPath\":", stdout); json_string(transport->latency_path);
-    fputs(",\"bytesParameter\":", stdout); json_string(transport->bytes_parameter);
-    fputs(",\"uploadPayload\":", stdout); json_string(transport->upload_payload);
+    fputs("\"downloadPath\":", stdout); cf_json_string(transport->download_path);
+    fputs(",\"uploadPath\":", stdout); cf_json_string(transport->upload_path);
+    fputs(",\"latencyPath\":", stdout); cf_json_string(transport->latency_path);
+    fputs(",\"bytesParameter\":", stdout); cf_json_string(transport->bytes_parameter);
+    fputs(",\"uploadPayload\":", stdout); cf_json_string(transport->upload_payload);
     fputs(",\"selection\":{\"downloadPayloadRequested\":", stdout);
-    json_string(transport->requested_payload);
-    fputs(",\"downloadPayload\":", stdout); json_string(transport->selected_payload);
-    fputs(",\"downloadPayloadEvidence\":", stdout); json_string(transport->payload_evidence);
-    fputs(",\"downloadFramingRequested\":", stdout); json_string(transport->requested_framing);
-    fputs(",\"downloadFraming\":", stdout); json_string(transport->selected_framing);
-    fputs(",\"downloadFramingEvidence\":", stdout); json_string(transport->framing_evidence);
+    cf_json_string(transport->requested_payload);
+    fputs(",\"downloadPayload\":", stdout); cf_json_string(transport->selected_payload);
+    fputs(",\"downloadPayloadEvidence\":", stdout); cf_json_string(transport->payload_evidence);
+    fputs(",\"downloadFramingRequested\":", stdout); cf_json_string(transport->requested_framing);
+    fputs(",\"downloadFraming\":", stdout); cf_json_string(transport->selected_framing);
+    fputs(",\"downloadFramingEvidence\":", stdout); cf_json_string(transport->framing_evidence);
     printf(",\"downloadChunkBytesRequested\":%zu,\"downloadChunkBytes\":",
            transport->requested_chunk_bytes);
     if (transport->chunk_bytes_present) printf("%zu", transport->chunk_bytes); else fputs("null", stdout);
     if (transport->chunk_evidence[0]) {
         fputs(",\"downloadChunkBytesEvidence\":", stdout);
-        json_string(transport->chunk_evidence);
+        cf_json_string(transport->chunk_evidence);
     }
-    fputs(",\"downloadFlushRequested\":", stdout); json_string(transport->requested_flush);
+    fputs(",\"downloadFlushRequested\":", stdout); cf_json_string(transport->requested_flush);
     fputs(",\"downloadFlush\":", stdout);
     if (transport->flush_present) fputs(transport->flush ? "true" : "false", stdout); else fputs("null", stdout);
     if (transport->flush_evidence[0]) {
         fputs(",\"downloadFlushEvidence\":", stdout);
-        json_string(transport->flush_evidence);
+        cf_json_string(transport->flush_evidence);
     }
     fputs("},\"antiTransform\":{", stdout);
     printf("\"transportCompressionDisabled\":%s,",
            transport->transport_compression_disabled ? "true" : "false");
-    fputs("\"requestAcceptEncoding\":", stdout); json_string(transport->request_accept_encoding);
-    fputs(",\"requestCacheControl\":", stdout); json_string(transport->request_cache_control);
-    fputs(",\"requestPragma\":", stdout); json_string(transport->request_pragma);
-    fputs(",\"uploadContentEncoding\":", stdout); json_string(transport->upload_content_encoding);
-    fputs(",\"responseContentEncoding\":", stdout); json_string(transport->response_content_encoding);
+    fputs("\"requestAcceptEncoding\":", stdout); cf_json_string(transport->request_accept_encoding);
+    fputs(",\"requestCacheControl\":", stdout); cf_json_string(transport->request_cache_control);
+    fputs(",\"requestPragma\":", stdout); cf_json_string(transport->request_pragma);
+    fputs(",\"uploadContentEncoding\":", stdout); cf_json_string(transport->upload_content_encoding);
+    fputs(",\"responseContentEncoding\":", stdout); cf_json_string(transport->response_content_encoding);
     printf(",\"responseNoStore\":%s,\"responseNoTransform\":%s,"
            "\"proxyBufferSuppressionObserved\":%s}}",
            transport->response_no_store ? "true" : "false",
@@ -2353,23 +2373,62 @@ static const char *number_or_na(bool available, double value, char *buffer_value
     return buffer_value;
 }
 
-static void print_text_speed(const char *label, speed_result result)
+static void cf_rate(const char *name, const speed_result *speed)
 {
-    if (!result.available)
-        printf("%-18s  N/A\n", label);
-    else
-        printf("%-18s  %.2f Mbps  %.0f ms  bytes=%" PRIu64 "  n=%zu\n",
-               label, result.mbps, result.window_seconds * 1000,
-               result.window_bytes, result.samples.n);
+    /* The aggregate is a single common window, not a per-request percentile. */
+    report_rate(name, speed->mbps, &speed->mbps, speed->available ? 1 : 0);
+    if (speed->error[0]) report_field("Transfer error", speed->error);
 }
 
-static void print_text_rtt(const char *label, latency_result result, double rtt)
+static void cf_window(const char *name, const speed_result *speed)
 {
-    if (!result.available)
-        printf("%-18s  N/A\n", label);
-    else
-        printf("%-18s  %.3f ms  n=%zu  median=%.3f  p90=%.3f\n",
-               label, rtt, result.samples.n, result.median, result.p90);
+    if (!speed->available) return;
+    char label[32];
+    snprintf(label, sizeof(label), "%s warmup", name);
+    printf(FIELD "%.2f Mbps  bytes=%zu\n", label, speed->warmup_mbps, speed->warmup_bytes);
+    snprintf(label, sizeof(label), "%s requests", name);
+    report_average(label, speed->samples.v, speed->samples.n);
+    report_window(name, 1, speed->mbps, speed->window_seconds * 1000,
+                  speed->workers, speed->samples.n, speed->window_bytes, speed->request_bytes);
+    snprintf(label, sizeof(label), "%s total", name);
+    report_total(label, speed->window_seconds * 1000, speed->samples.n, speed->window_bytes);
+}
+
+static void cf_rtt(const char *label, const latency_result *r, double summary)
+{
+    report_rtt(label, summary, r->samples.v, r->available ? r->samples.n : 0);
+    if (r->error[0]) report_field("Probe error", r->error);
+}
+
+static void cf_samples(const char *condition, const latency_result *r, const speed_result *speed)
+{
+    for (size_t i = 0; i < r->samples.n; i++)
+        printf(FIELD "%s  %.3f ms  http  reused=yes\n", "RTT probe", condition, r->samples.v[i]);
+    if (!speed) return;
+    for (size_t i = 0; i < speed->samples.n; i++)
+        printf(FIELD "%s  %.2f Mbps  bytes=%zu\n", "Transfer", condition,
+               speed->samples.v[i], speed->request_bytes);
+}
+
+static void cf_probes(const latency_result *idle, const latency_result *down,
+                      const latency_result *up)
+{
+    const latency_result *all[] = {idle, down, up};
+    int warm = 0, cold = 0, primed = 0, adjusted = 0;
+    for (size_t i = 0; i < 3; i++) {
+        warm += all[i]->warm_samples;
+        cold += all[i]->discarded_cold_attempts;
+        primed += all[i]->warmup_requests;
+        adjusted += all[i]->server_timing_adjusted_samples;
+    }
+    for (int i = 0; i < idle->protocol_count; i++)
+        report_field("HTTP", idle->protocols[i]);
+    report_field("Latency transport", "http");
+    report_field("Probe path", "/__down?bytes=0");
+    report_field("Probe timing", "request to first byte");
+    printf(FIELD "%d  reused=%d  websocket=0  http=%d\n", "RTT probes", warm, warm, warm);
+    printf(FIELD "%d  discarded_cold=%d  server_adjusted=%d\n",
+           "Probe warmups", primed, cold, adjusted);
 }
 
 static void print_result(const cf_options *options, const cf_transport *transport,
@@ -2383,7 +2442,7 @@ static void print_result(const cf_options *options, const cf_transport *transpor
               "\"measurementContract\":\"cloudflare-http-v2\","
               "\"uploadEvidence\":\"client-observed-complete-body\","
               "\"packetTopology\":\"turn-loopback\",\"server\":", stdout);
-        json_string(options->server);
+        cf_json_string(options->server);
         fputs(",\"latency\":", stdout); print_latency_json(&latency);
         fputs(",\"download\":", stdout); print_speed_json(&download, "exact-response-byte-count");
         fputs(",\"upload\":", stdout); print_speed_json(&upload, "client-observed-complete-body");
@@ -2397,7 +2456,7 @@ static void print_result(const cf_options *options, const cf_transport *transpor
         if (packet.available) printf("%.6f", packet.loss); else fputs("null", stdout);
         fputs(",\"forwardLossPercent\":null,\"reverseAcknowledgementLossPercent\":null", stdout);
         if (!packet.available) {
-            fputs(",\"reason\":", stdout); json_string(packet.reason);
+            fputs(",\"reason\":", stdout); cf_json_string(packet.reason);
         }
         fputs("},\"httpTransport\":", stdout);
         print_transport_json(transport);
@@ -2406,8 +2465,9 @@ static void print_result(const cf_options *options, const cf_transport *transpor
     }
     if (options->csv) {
         fputs("provider,contract,server,latency_ms,download_mbps,upload_mbps,download_loaded_ms,upload_loaded_ms,packet_loss_percent,packet_topology\n", stdout);
-        printf("cloudflare,cloudflare-http-v2,%s,%s,%s,%s,%s,%s,%s,turn-loopback\n",
-               options->server,
+        fputs("cloudflare,cloudflare-http-v2,", stdout);
+        report_text(stdout, options->server);
+        printf(",%s,%s,%s,%s,%s,%s,turn-loopback\n",
                number_or_na(latency.available, latency.median, a, sizeof(a)),
                number_or_na(download.available, download.mbps, b, sizeof(b)),
                number_or_na(upload.available, upload.mbps, c, sizeof(c)),
@@ -2424,26 +2484,41 @@ static void print_result(const cf_options *options, const cf_transport *transpor
                number_or_na(packet.available, packet.loss, d, sizeof(d)));
         return;
     }
-    printf("Provider            cloudflare\n"
-           "Contract            cloudflare-http-v2\n"
-           "Download mode       %s  %s  source=%s\n"
-           "Latency transport   HTTP  reused=%s  warm=%d  discarded_cold=%d\n\n",
-           transport->selected_payload, transport->selected_framing,
-           transport->capability_source, latency.connection_reused ? "yes" : "no",
-           latency.warm_samples, latency.discarded_cold_attempts);
-    print_text_speed("Download", download);
-    print_text_speed("Upload", upload);
-    if (upload.available) puts("Upload evidence     client-observed-complete-body");
-    print_text_rtt("Idle RTT", latency, latency.median);
-    print_text_rtt("Download RTT", download_loaded, download_loaded.p90);
-    print_text_rtt("Upload RTT", upload_loaded, upload_loaded.p90);
-    if (latency.available) printf("Jitter              %.3f ms\n", latency.jitter);
-    puts("\nPacket topology     turn-loopback");
-    if (packet.available)
-        printf("Packet loss         %.2f %%  sent=%d  received=%d\n",
-               packet.loss, packet.sent, packet.received);
-    else
-        printf("Packet loss         N/A\nPacket test         %s\n", packet.reason);
+    char started[48];
+    timing_format_rfc3339_ms(options->started_ms, started, sizeof(started));
+    report_header("cloudflare", "cloudflare-http-v2", options->server, started,
+                  (mono() - options->started) * 1000);
+    cf_probes(&latency, &download_loaded, &upload_loaded);
+    printf(FIELD "%s  %s  source=%s\n", "Download mode",
+           transport->selected_payload, transport->selected_framing, transport->capability_source);
+    report_field("Rate statistic", "single aggregate window");
+    report_field("RTT statistic", "idle median, loaded p90");
+    report_field("Upload evidence", upload.evidence);
+
+    putchar('\n');
+    cf_rate("Download", &download);
+    cf_rate("Upload", &upload);
+    cf_rtt("Idle RTT", &latency, latency.median);
+    cf_rtt("Download RTT", &download_loaded, download_loaded.p90);
+    cf_rtt("Upload RTT", &upload_loaded, upload_loaded.p90);
+    if (latency.available) printf(FIELD "%.3f ms\n", "Jitter", latency.jitter);
+    else report_field("Jitter", "N/A");
+    report_latency_change("Download delay", latency.median, download_loaded.p90);
+    report_latency_change("Upload delay", latency.median, upload_loaded.p90);
+
+    putchar('\n');
+    cf_window("Download", &download);
+    cf_window("Upload", &upload);
+    putchar('\n');
+    report_field("Packet topology", "turn-loopback");
+    report_loss("Packet loss", packet.available, packet.loss, packet.sent, packet.received);
+    if (!packet.available) report_field("Packet test", options->skip_packet ? "Skipped" : packet.reason);
+    if (options->verbose) {
+        putchar('\n');
+        cf_samples("unloaded", &latency, NULL);
+        cf_samples("download", &download_loaded, &download);
+        cf_samples("upload", &upload_loaded, &upload);
+    }
 }
 
 static void free_latency_result(latency_result *result)
@@ -2489,7 +2564,9 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
         fprintf(stderr, "netspeed: failed to initialize libcurl\n");
         return 1;
     }
-    options.deadline = mono() + (double)options.timeout_ms / 1000.0;
+    options.started_ms = timing_now_ms();
+    options.started = mono();
+    options.deadline = options.started + (double)options.timeout_ms / 1000.0;
     if (strcasecmp(options.provider, "auto") == 0) {
         bool netspeed = false;
         bool incompatible = false;

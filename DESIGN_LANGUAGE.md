@@ -614,15 +614,17 @@ selected configuration, and observed verification are different facts.
 
 ### Honest limitations and availability
 
-Show the observed TURN path under Packet delivery. The browser requires
-that path for the packet test. Show timer exclusions alongside the affected
-latency figure. Keep the count and reason in the evidence.
+All presentations use ASCII text. Preserve names and other external data
+in JSON with ASCII escapes. Show the observed TURN path under Packet delivery.
+Keep timer exclusions, routine transport fallback and variability in the
+corresponding evidence. A serial echo mean is a separate diagnostic.
 
 Use measurement notes for conditions that need attention.
 
-- Report timer exclusions when sample adequacy fails or is unknown.
-- Explain why WebSocket latency fell back to HTTP.
+- Report an actual sample shortfall or incomplete loaded overlap.
+- Explain why packet delivery was unavailable.
 - Identify failed measurement stages and keep partial evidence available.
+- Identify shared results that omit the full measurement record.
 
 Do not display bare `N/A` without an explanation. Prefer `Not measured` plus a
 specific reason such as `TURN relay unavailable`, with a detail entry point.

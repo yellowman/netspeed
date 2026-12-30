@@ -102,6 +102,7 @@
     const stage = normalizeStage(stageValue);
     if (!stage) return;
     const outcome = normalizeOutcome(outcomeValue);
+    if (detail && window.NetspeedEvidence) detail = window.NetspeedEvidence.ascii(detail);
     if (outcome === 'pending') stageTimes.delete(stage);
     stageState.set(stage, { outcome, detail: String(detail || '') });
 

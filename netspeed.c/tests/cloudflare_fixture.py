@@ -338,6 +338,28 @@ def run(binary: str) -> None:
         assert download["upload"]["available"] is False
         assert download["downloadLoadedLatency"]["connectionReused"] is True
 
+        reset_server(server)
+        report = run_process(binary, ["--provider", "cloudflare", "-q", "--no-packet-loss", "-v", base])
+        assert report.returncode == 0, report.stderr
+        assert report.stdout.isascii() and "\x1b" not in report.stdout
+        lines = [s for s in report.stdout.splitlines() if s]
+        assert all(line[18:20] == "  " for line in lines)
+        fields = {line[:18].strip(): line[20:] for line in lines}
+        assert fields["Provider"] == "cloudflare" and fields["Contract"] == "cloudflare-http-v2"
+        assert fields["Server"] == base and fields["Packet topology"] == "turn-loopback"
+        assert fields["Packet loss"] == "N/A" and fields["Packet test"] == "Skipped"
+        assert fields["Upload evidence"] == "client-observed-complete-body"
+        for name in ["Download", "Upload"]:
+            assert float(fields[name].split()[0]) > 0 and "n=1" in fields[name]
+            assert "flows=2" in fields[name + " window 1"]
+            assert "request_bytes=" in fields[name + " window 1"]
+            assert "bytes=" in fields[name + " total"]
+            assert "min=" in fields[name + " requests"]
+            assert "p90=" in fields[name + " RTT"] and fields[name + " delay"].endswith(" ms")
+        assert "median=" in fields["Idle RTT"] and "avg=" in fields["Idle RTT"]
+        assert "RTT probe" in fields and "Transfer" in fields
+        assert "Confidence" not in fields and "Forward loss" not in fields
+
         # Auto mode is selected only because the response carries a positive
         # Cloudflare fingerprint. The compatibility packet-skip alias remains
         # accepted for existing scripts.

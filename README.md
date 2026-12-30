@@ -79,9 +79,9 @@ capabilities
   telemetry, per-window transfer records, upload receipts, discarded latency
   probes, capabilities, selected framing, and verification evidence. Compact
   shared-result links remain explicitly identified as a subset. The latency
-  figures show timer exclusions and Packet delivery shows the selected TURN
-  path. Measurement notes flag sample shortfalls, fallbacks, unavailable tests
-  and incomplete runs.
+  details show timer exclusions and Packet delivery shows the selected TURN
+  path. Measurement notes flag sample shortfalls, unavailable tests and
+  incomplete runs. All three presentations use ASCII text.
   Compact share links require a resolved metric set; JSON export remains
   available for incomplete measurements and partial failures.
 
@@ -452,10 +452,14 @@ pages request cross-origin isolation. Keep the `Cross-Origin-Opener-Policy:
 same-origin` and `Cross-Origin-Embedder-Policy: require-corp` response headers
 if a reverse proxy terminates TLS. A remote HTTP page can still have a coarse
 clock. An echo within a single tick remains in the evidence with a null RTT
-and is excluded from statistics. Each latency figure counts its exclusions.
-They still affect timing confidence. A top-level note also appears if sample
-adequacy fails or is unknown. Adequacy requires 10 resolved idle RTTs,
-three windows and three overlapping RTTs per direction.
+and is excluded from statistics. The latency details retain its status.
+These exclusions still affect timing confidence. Adequacy requires 10
+resolved idle RTTs, three windows and three overlapping RTTs per direction.
+
+On fast connections with a coarse browser clock, the client can also time
+a sequence of idle WebSocket echoes together. The serial mean includes
+browser turnaround. It uses the same probe budget and stays separate from
+the median, jitter, confidence and loaded measurements.
 
 ### Browser relay negotiation
 
@@ -718,4 +722,7 @@ RTT, HTTP traces, transfer windows, and upload ingestion timing. Civil dates and
 timeouts remain ordinary Go timestamps; no fabricated minimum RTT is applied.
 See [Windows interval-timing guidance](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps).
 
-The C client prints an aligned plain-text report with rates by size, individual windows, latency distributions, packet counts and confidence. The Go client shows progress on a terminal. Use `-v` for detailed progress on stderr in either client. Progress includes provider discovery, idle-latency probes, calibration transfers, sustained download and upload windows, loaded-latency overlap, and packet-path setup. Machine-readable JSON and CSV remain clean on standard output. Set `NETSPEED_PROGRESS=0` to suppress progress or `NETSPEED_PROGRESS=1` to force it when stderr is redirected.
+Both C providers print an aligned ASCII report with transfer totals,
+window sizes, RTT distributions, added delay under load and packet counts.
+Netspeed also reports per-size calibration rates, directional loss, quality
+and confidence. See the [C report format](netspeed.c/README.md#text-output). The Go client shows progress on a terminal. Use `-v` for detailed progress on stderr in either client. Progress includes provider discovery, idle-latency probes, calibration transfers, sustained download and upload windows, loaded-latency overlap, and packet-path setup. Machine-readable JSON and CSV remain clean on standard output. Set `NETSPEED_PROGRESS=0` to suppress progress or `NETSPEED_PROGRESS=1` to force it when stderr is redirected.

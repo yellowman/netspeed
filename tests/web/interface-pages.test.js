@@ -20,6 +20,11 @@ for (const [pageName, variant] of [['index.html', 'standard'], ['alternate.html'
         assert.equal((bootstrap.match(new RegExp(`js/${name}\\.js`, 'g')) || []).length, 1);
         previous = index;
     }
+    for (const name of scripts) {
+        const source = fs.readFileSync(path.join(root, 'web/js', name + '.js'), 'utf8');
+        assert.doesNotMatch(source, /[^\x00-\x7f]/, name + '.js must use ASCII');
+    }
+    assert.doesNotMatch(bootstrap + styles, /[^\x00-\x7f]/);
     const html = render(variant);
     if (variant === 'phosphor') {
         assert.doesNotMatch(html, /[^\x00-\x7F]/, 'Phosphor UI fits the ASCII character set');

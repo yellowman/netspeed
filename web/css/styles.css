@@ -77,7 +77,7 @@ button:disabled { cursor: default; opacity: .45; }
 .presentation-label { color: var(--muted); margin-bottom: 8px; font-size: 13px; }
 .result-state { color: var(--muted); font-size: 13px; }
 .result-context { display: flex; flex-wrap: wrap; gap: 8px 0; color: var(--muted); font-size: 13px; margin-top: 16px; }
-.result-context > span + span::before { content: "·"; margin: 0 12px; }
+.result-context > span + span::before { content: "|"; margin: 0 12px; }
 .metric { min-width: 0; }
 .metric-reading { display: flex; align-items: baseline; gap: 8px; font-size: clamp(38px, 4.5vw, 48px); font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: -.04em; line-height: 1.15; }
 .metric-unit { color: var(--muted); font-size: 18px; font-weight: 400; letter-spacing: 0; }
@@ -192,7 +192,7 @@ body:not([data-interface="phosphor"]) .measurement-notes button:hover { text-dec
 .timeline-segment.lost { background: var(--error); }
 .test-card { border-top: 1px solid var(--rule); margin: 16px 0; }
 .test-card > summary { display: flex; align-items: baseline; gap: 8px; }
-.test-card > summary::before { content: "›"; color: var(--muted); }
+.test-card > summary::before { content: ">"; color: var(--muted); }
 .test-card[open] > summary::before { transform: rotate(90deg); }
 .test-card .test-speed { margin-left: auto; color: var(--text); }
 .test-box-plot { margin: 16px 0; }

@@ -23,23 +23,37 @@ each response.
 
 ## Text output
 
-The default is a plain, aligned report. On nonempty lines, the field name
-occupies the first 18 columns. The value starts at column 21. Download and
-upload show the p90 of verified windows. Idle RTT is the median, and loaded
-RTT is p90. The min, average, maximum and count use the corresponding
-samples after latency preprocessing. The 100 kB and 1 MB lines show mean
-calibration speeds. Each window lists its actual elapsed time, flows,
-request count and verified bytes. Missing results use `N/A`.
+Both providers use the same ASCII text layout. A field occupies 18 columns,
+followed by two spaces. Its value begins in column 21. Missing data is
+`N/A`. The units follow each reading and apply to the rest of the line.
+
+| Field | Meaning |
+| --- | --- |
+| Download / Upload | NetSpeed reports p90 across verified windows. Cloudflare measures one aggregate window. |
+| Idle RTT | Median after the provider's preprocessing. |
+| Download RTT / Upload RTT | Loaded p90. Each RTT row includes sample count, min, mean, max, median and p90 in ms. |
+| Download delay / Upload delay | Loaded p90 minus idle median, in ms. |
+| Jitter | Idle p90 minus idle median. |
+| Window rows | Aggregate rate, duration, flows, requests, counted bytes and configured bytes per request. |
+| Total rows | Combined window time, requests and bytes for the direction, excluding calibration. |
+| Packet loss | Sent, received and lost counts with the test topology named separately. |
+
+NetSpeed reports the 100 kB and 1 MB calibration means, server limits,
+verified overlap, quality grades and confidence. Its server peer can report
+forward and reverse ACK loss. Cloudflare reports its warmup, the distribution
+of individual request rates and server timing adjustments. Its TURN loopback
+measures round-trip loss. Upload evidence distinguishes a server receipt from
+client-observed completion.
 
 ```sh
 ./netspeed --server http://localhost:8080 | awk '$1 == "Download" && $3 == "Mbps" {print $2}'
 ```
 
-Use `-v` for individual probes, calibration transfers and live progress on
-stderr. `NETSPEED_PROGRESS=1` enables progress separately, and
-`NETSPEED_PROGRESS=0` suppresses it. The text report has no colors or
-terminal controls. `--no-color` remains accepted. For structured output use
-`--json`, `--csv` or `--quiet`.
+Use `-v` for individual probes and transfers. `NETSPEED_PROGRESS=1` enables
+progress separately on stderr and `NETSPEED_PROGRESS=0` suppresses it.
+The text report has no colors or terminal controls. `--no-color` remains
+accepted. `--json`, `--csv` and `--quiet` retain their provider-specific
+formats. JSON uses ASCII escapes for non-ASCII text.
 
 ## Dependencies
 

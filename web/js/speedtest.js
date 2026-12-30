@@ -1657,6 +1657,36 @@ const SpeedTest = (function() {
         }
     }
 
+    // Use one elapsed interval for a group of consecutive application echoes.
+    // A coarse clock may not resolve a single exchange. Never assign the
+    // group's average to individual probes or count it toward confidence.
+    async function serialEchoes(first, end) {
+        const samples = [];
+        const start = performance.now();
+        for (let i = first; i < end; i++) {
+            if (isPaused || abortController?.signal.aborted) break;
+            // If the link slows down, resume normal batching at the next probe.
+            if (i > first && performance.now() - start >= 50) break;
+            try {
+                const sample = await runLatencyProbe('unloaded', i);
+                samples.push(sample);
+                if (sample.probeTransport !== 'websocket') break;
+            } catch (err) {
+                console.error(`Latency probe ${i} failed:`, err);
+                samples.push(null);
+                break;
+            }
+        }
+        const durationMs = performance.now() - start;
+        if (samples.length === end - first && samples.length >= 4 &&
+            samples.every(sample => sample?.probeTransport === 'websocket') &&
+            samples.some(sample => sample.timingResolutionLimited) &&
+            Number.isFinite(durationMs) && durationMs > 0) {
+            results.idleEchoTrain = { count: samples.length, durationMs, meanMs: durationMs / samples.length };
+        }
+        return samples;
+    }
+
     /**
      * Run unloaded latency tests with adaptive batching
      * Uses hybrid of latency and bandwidth to decide batching strategy
@@ -1701,6 +1731,24 @@ const SpeedTest = (function() {
         const sortedRtts = samples.filter(s => Number.isFinite(s.rttMs) && !s.timingResolutionLimited).map(s => s.rttMs).sort((a, b) => a - b);
         const medianRtt = sortedRtts.length ? sortedRtts[Math.floor(sortedRtts.length / 2)] : 0;
 
+        // Space fast probes back to back when a short echo can share a
+        // clock tick. Keep progress rendering outside this timed interval.
+        let probeIndex = initialProbes;
+        const shortEcho = samples.some(sample => sample.timingResolutionLimited);
+        const coarseClock = globalThis.crossOriginIsolated === false && medianRtt <= 2;
+        if (totalProbes - probeIndex >= 4 && (shortEcho || coarseClock) &&
+            samples.every(sample => sample.probeTransport === 'websocket')) {
+            const group = await serialEchoes(probeIndex, totalProbes);
+            for (const sample of group) {
+                probeIndex++;
+                if (!sample) continue;
+                samples.push(sample);
+                results.latencySamples.push(sample);
+                callbacks.onLatencyProgress?.('unloaded', probeIndex, totalProbes, sample);
+            }
+            if (samples.length === totalProbes) return samples;
+        }
+
         // Decide batching strategy based on latency and bandwidth
         let useParallel;
         if (medianRtt < lowLatencyMs) {
@@ -1717,9 +1765,6 @@ const SpeedTest = (function() {
             useParallel = true;
             console.log(`Latency: median RTT ${medianRtt.toFixed(1)}ms (medium), using parallel mode`);
         }
-
-        // Run the remaining probes in parallel or sequentially, based on connection quality.
-        let probeIndex = initialProbes;
 
         if (useParallel) {
             // Fast connection: batch remaining probes
@@ -3431,12 +3476,8 @@ const SpeedTest = (function() {
         const summary = calculateSummary();
         const quality = calculateQuality(summary);
 
-        return JSON.stringify({
-            ...results,
-            summary,
-            quality,
-            stageOutcomes: getStageOutcomes()
-        }, null, 2);
+        const report = { ...results, summary, quality, stageOutcomes: getStageOutcomes() };
+        return globalThis.NetspeedEvidence?.asciiJSON(report) ?? JSON.stringify(report, null, 2);
     }
 
     // Public API
@@ -3472,6 +3513,7 @@ const SpeedTest = (function() {
             runDownload,
             runUpload,
             runLatencyProbe,
+            runUnloadedLatency,
             runLatencyAttempt,
             warmLatencyConnection,
             runWarmup,

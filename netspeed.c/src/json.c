@@ -523,6 +523,31 @@ void json_key(json_writer_t *w, const char *key)
     w->need_comma = false;
 }
 
+size_t json_escape_scalar(const char *input, char escaped[13])
+{
+    const unsigned char *s = (const unsigned char *)input;
+    size_t n = s[0] < 0xe0 ? 2 : s[0] < 0xf0 ? 3 : 4;
+    unsigned int cp = s[0] & (0x7fU >> n);
+    if (s[0] < 0xc2 || s[0] > 0xf4) goto invalid;
+    for (size_t i = 1; i < n; i++) {
+        if ((s[i] & 0xc0) != 0x80) goto invalid;
+        cp = (cp << 6) | (s[i] & 0x3f);
+    }
+    if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) ||
+        (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) goto invalid;
+    if (cp < 0x10000) {
+        snprintf(escaped, 13, "\\u%04x", cp);
+    } else {
+        cp -= 0x10000;
+        snprintf(escaped, 13, "\\u%04x\\u%04x", 0xd800 + (cp >> 10), 0xdc00 + (cp & 1023));
+    }
+    return n;
+
+invalid:
+    strcpy(escaped, "\\ufffd");
+    return 1;
+}
+
 void json_string(json_writer_t *w, const char *val)
 {
     maybe_comma(w);
@@ -537,7 +562,11 @@ void json_string(json_writer_t *w, const char *val)
         case '\r': writer_append(w, "\\r"); break;
         case '\t': writer_append(w, "\\t"); break;
         default:
-            if ((unsigned char)*p < 0x20) {
+            if ((unsigned char)*p >= 0x80) {
+                char escaped[13];
+                p += json_escape_scalar(p, escaped) - 1;
+                writer_append(w, escaped);
+            } else if ((unsigned char)*p < 0x20 || *p == 0x7f) {
                 char buf[8];
                 snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char)*p);
                 writer_append(w, buf);

@@ -93,6 +93,9 @@ bool json_get_bool(json_value_t *obj, const char *key, bool default_val);
 
 /* ===================== JSON Generation ===================== */
 
+/* Escape a single non-ASCII code point, returning the input byte count. */
+size_t json_escape_scalar(const char *input, char escaped[13]);
+
 /* JSON writer context */
 typedef struct {
     char *buf;

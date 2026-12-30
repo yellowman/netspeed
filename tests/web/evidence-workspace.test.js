@@ -37,10 +37,15 @@ assert.equal(Evidence.latencyEvidence(input, 'download').median, 25, 'non-overla
 assert.equal(Evidence.latencyEvidence(input, 'download').discarded, 1);
 assert.equal(Evidence.latencyEvidence(input, 'upload').median, null, 'empty condition has no fabricated latency');
 const notes = Evidence.measurementNotes(input).join('\n');
-assert.match(notes, /timer resolution limited 1/);
+assert.doesNotMatch(notes, /timer resolution/);
 assert.match(notes, /TURN relay unavailable/);
 assert.doesNotMatch(notes, /Packet delivery used/, 'unavailable delivery must not claim a working relay');
-assert.match(notes, /echo timeout/);
+assert.doesNotMatch(notes, /echo timeout/);
+assert.equal(input.httpTransport.latency.fallbackReason, 'echo timeout');
+const original = {name: 'M\u00fcnchen \u2014 \ud83c\udf0d'};
+assert.match(Evidence.ascii(original.name), /^Munchen - /);
+assert.doesNotMatch(Evidence.asciiJSON(original), /[^\x00-\x7f]/);
+assert.deepEqual(JSON.parse(Evidence.asciiJSON(original)), original);
 const measuredRelay = {
     packetLoss: { lossPercent: 0 }, dataChannelStats: { connectionType: 'relay' }
 };
@@ -60,16 +65,17 @@ assert.deepEqual(Evidence.measurementNotes(timed), []);
 assert.equal(Evidence.latencyEvidence(timed, 'unloaded').belowResolution, 2);
 assert.equal(Evidence.latencyEvidence(timed, 'unloaded').accepted, 18);
 timed.testConfidence.warnings.push('Some measurements used fallback timing');
-assert.deepEqual(Evidence.measurementNotes(timed), ['Some measurements used fallback timing']);
+assert.deepEqual(Evidence.measurementNotes(timed), []);
 timed.testConfidence.metrics.sampleCount.adequate = false;
-assert.match(Evidence.measurementNotes(timed).join(' '), /limited 2 latency samples/);
+timed.testConfidence.warnings.push('Below the high-confidence minimum with 2 of 3 upload windows.');
+assert.deepEqual(Evidence.measurementNotes(timed), ['Below the high-confidence minimum with 2 of 3 upload windows.']);
 const limitedNotes = Evidence.measurementNotes({
     latencySamples: Array.from({length: 8}, () => ({timingResolutionLimited: true})),
     testConfidence: {warnings: ['Directional packet-loss test incomplete', 'Browser timer resolution limited some latency samples']},
     packetLoss: { unavailable: true, reason: 'TURN relay is not configured on this server' }
 });
-assert.equal(limitedNotes.length, 2);
-assert.match(limitedNotes.join(' '), /limited 8 latency samples/);
+assert.equal(limitedNotes.length, 1);
+assert.doesNotMatch(limitedNotes.join(' '), /timer resolution/);
 assert.match(limitedNotes.join(' '), /TURN relay is not configured/);
 assert.deepEqual(Evidence.measurementNotes({
     latencySamples: [{condition: 'unloaded', rttMs: 0.2}],
@@ -130,20 +136,20 @@ const fallback = {
         { condition: 'unloaded', rttMs: 14, probeTransport: 'http', connectionReused: null, connectionSetupExcluded: true }
     ]
 };
-assert.deepEqual(Evidence.measurementSignature(fallback), ['WS reused → HTTP (reuse unobserved) (fallback)']);
-assert.equal(Evidence.connectionBranches(fallback)[0].link, 'WebSocket RTT / reused → HTTP RTT / reuse unobserved (fallback)');
+assert.deepEqual(Evidence.measurementSignature(fallback), ['WS reused -> HTTP (reuse unobserved) (fallback)']);
+assert.equal(Evidence.connectionBranches(fallback)[0].link, 'WebSocket RTT / reused -> HTTP RTT / reuse unobserved (fallback)');
 assert.doesNotMatch(Evidence.measurementSignature(fallback).join(' '), /HTTP reused/);
 assert.doesNotMatch(Evidence.connectionBranches(fallback)[0].link, /HTTP RTT \/ reused/);
 assert.deepEqual(Evidence.measurementSignature({ ...fallback, latencySamples: [...fallback.latencySamples].reverse() }), Evidence.measurementSignature(fallback), 'fallback order comes from the recorded fallback, not condition-grouped array order');
 const httpReused = Evidence.snapshot(fallback);
 httpReused.latencySamples[1].connectionReused = true;
 httpReused.httpTransport.latency.verifiedReusedSamples = 0;
-assert.deepEqual(Evidence.measurementSignature(httpReused), ['WS reused → HTTP reused (fallback)'], 'each transport uses its own sample evidence, not the aggregate counter');
+assert.deepEqual(Evidence.measurementSignature(httpReused), ['WS reused -> HTTP reused (fallback)'], 'each transport uses its own sample evidence, not the aggregate counter');
 assert.match(Evidence.connectionBranches(httpReused)[0].link, /HTTP RTT \/ reused/);
 const mixed = Evidence.snapshot(fallback);
 mixed.httpTransport.latency.fallbackUsed = false;
 assert.deepEqual(Evidence.measurementSignature(mixed), ['WS reused + HTTP (reuse unobserved) (mixed RTT)'], 'mixed transports do not imply a fallback sequence without evidence');
-assert.doesNotMatch(Evidence.connectionBranches(mixed)[0].link, /→|fallback/);
+assert.doesNotMatch(Evidence.connectionBranches(mixed)[0].link, /->|fallback/);
 const excluded = {
     httpTransport: fallback.httpTransport,
     latencySamples: [
@@ -166,7 +172,7 @@ const loadedHttp = { ...httpOnly, latencySamples: [{ ...httpOnly.latencySamples[
 assert.deepEqual(Evidence.measurementSignature(loadedHttp), ['HTTP reused / fallback used'], 'verified overlapping loaded samples also establish their own transport reuse');
 assert.deepEqual(fallback.latencySamples.map(s => s.connectionReused), [true, null], 'presentation does not alter sample provenance');
 
-assert.equal(Evidence.sampleStrip({ sampleKind: 'window', mbps: 0, bytes: 0, requestCount: 0 }, 1, 3), 'window 2/3 · 0.0 Mbps · 0.0 MB · 0 req');
+assert.equal(Evidence.sampleStrip({ sampleKind: 'window', mbps: 0, bytes: 0, requestCount: 0 }, 1, 3), 'window 2/3 | 0.0 Mbps | 0.0 MB | 0 req');
 assert.equal(Evidence.sampleStrip({ sampleKind: 'window' }, 0, 1), 'window 1/1', 'unknown bytes, workers, and requests are not guessed');
 assert.doesNotMatch(Evidence.eventDescription({ type: 'latency', condition: 'download', rttMs: 0, timingResolutionLimited: true }), /RTT 0/);
 assert.match(Evidence.eventDescription({ type: 'latency', rttMs: 12.6, transport: 'websocket', connectionReused: true, loadOverlapped: true }), /WS echo.*reused connection.*RTT 12.6 ms.*overlap verified/);

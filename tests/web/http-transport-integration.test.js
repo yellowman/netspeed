@@ -724,6 +724,38 @@ async function testWebSocketCoarseTimerDoesNotDeadlock() {
         assert.equal(evidence.latency.fallbackUsed, false);
         assert.equal(evidence.latency.webSocket.timingResolutionLimitedMessages, 2);
         assert.equal(evidence.latency.webSocket.timerRepresentationFloorMs, undefined);
+        // A clock advancing once every two echoes still measures a complete
+        // serial group. The zeros stay censored and no extra probes are sent.
+        const previous = SpeedTest.getResults();
+        try {
+            const result = {latencySamples: []};
+            hooks.setResults(result);
+            global.performance.now = () => 100 + Math.floor(messages / 2);
+            const group = await hooks.runUnloadedLatency();
+            assert.equal(group.length, 20);
+            assert.equal(messages, 22);
+            assert.equal(group.filter(s => s.timingResolutionLimited && s.rttMs === null).length, 10);
+            assert.deepEqual(result.idleEchoTrain, {count: 17, durationMs: 9, meanMs: 9 / 17});
+            global.performance.now = () => 200;
+            const frozen = {latencySamples: []};
+            hooks.setResults(frozen);
+            await hooks.runUnloadedLatency();
+            assert.equal(frozen.idleEchoTrain, undefined);
+            assert.equal(frozen.latencySamples.filter(s => s.rttMs === null).length, 20);
+
+            // The only resolved probe may be slow. The two censored probes
+            // still require grouping the remaining echoes.
+            const first = messages;
+            global.performance.now = () => messages === first ? 200 : 203 + Math.floor(Math.max(0, messages - first - 3) / 2);
+            const mixed = {latencySamples: []};
+            hooks.setResults(mixed);
+            await hooks.runUnloadedLatency();
+            assert.deepEqual(mixed.latencySamples.slice(0, 3).map(s => s.rawRttMs), [3, 0, 0]);
+            assert.deepEqual(mixed.idleEchoTrain, {count: 17, durationMs: 8, meanMs: 8 / 17});
+            assert.equal(messages - first, 20);
+        } finally {
+            hooks.setResults(previous);
+        }
     } finally {
         hooks.closeWebSocketLatency();
         global.performance.now = originalNow;

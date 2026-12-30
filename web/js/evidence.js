@@ -3,16 +3,28 @@
     'use strict';
     const names = { overview: 'Overview', throughput: 'Throughput', latency: 'Latency', packet: 'Packet delivery', transport: 'Transport & verification', raw: 'Raw evidence' };
     const phosphor = root.document?.body?.dataset.interface === 'phosphor';
-    const separator = phosphor ? ' | ' : ' · ';
-    const arrow = phosphor ? ' -> ' : ' → ';
-    const dash = phosphor ? '-' : '—';
+    const separator = ' | ';
+    const arrow = ' -> ';
+    const dash = '-';
+
+    // Render external text on an ASCII terminal. JSON escapes preserve every
+    // original code unit, including surrogate pairs, when a report is parsed.
+    const escapeUnit = c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0');
+    const asciiJSON = value => JSON.stringify(value, null, 2).replace(/[^\x00-\x7f]/g, escapeUnit);
+    function ascii(value) {
+        const text = String(value ?? '');
+        if (!/[^\x00-\x7f]/.test(text)) return text;
+        return text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+            .replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\u00b7/g, '|')
+            .replace(/[^\x00-\x7f]/g, escapeUnit);
+    }
     let result = null;
     let liveEvents = [];
     let eventFrame = null;
     let inspection = root.document?.body?.dataset.interface === 'alternate'
         ? { section: 'throughput', direction: 'download' } : { section: 'overview' };
     const number = value => Number.isFinite(value) ? value.toFixed(1) : 'Not measured';
-    const printable = value => value == null ? 'Not available' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    const printable = value => value == null ? 'Not available' : ascii(typeof value === 'object' ? JSON.stringify(value) : value);
     const snapshot = value => value ? JSON.parse(JSON.stringify(value)) : null;
     const acceptedLatencySample = sample => Number.isFinite(sample.rttMs) && sample.rttMs > 0 && !sample.timingResolutionLimited && (sample.condition === 'unloaded' || sample.loadOverlapped === true);
 
@@ -38,9 +50,8 @@
         };
     }
 
-    function clockExclusions(count, detailed = false) {
+    function clockExclusions(count) {
         const summary = `Browser timer resolution limited ${count} latency sample${count === 1 ? '' : 's'}.`;
-        if (!detailed) return summary;
         const hint = root.isSecureContext === false ? ' HTTPS can give the browser a finer clock.' : '';
         return `${summary} Excluded from RTT and jitter statistics.${hint}`;
     }
@@ -49,7 +60,6 @@
         confidence: { label: 'Confidence', terminal: 'QUALITY', section: 'transport' },
         latency: { label: 'Latency', terminal: 'RTT', section: 'latency' },
         packet: { label: 'Packet loss', terminal: 'LOSS', section: 'packet' },
-        transport: { label: 'Transport', terminal: 'LINK', section: 'transport' },
         test: { label: 'Test', terminal: 'TEST', section: 'overview' },
         shared: { label: 'Shared result', terminal: 'SHARED', section: 'raw' }
     };
@@ -58,28 +68,23 @@
         if (!data) return [];
         const entries = new Map();
         const add = (topic, text) => entries.set(text, { topic, text });
-        // The transport counter includes warmups. Only measured echoes belong
-        // in notes about excluded samples.
-        const limited = (data.latencySamples || []).filter(sample => sample.timingResolutionLimited).length;
+        // Routine path selection, precision and variability belong beside
+        // the measurements. Only escalate actual gaps in the result.
         for (const warning of data.testConfidence?.warnings || []) {
             if (warning === 'Directional packet-loss test incomplete') {
                 if (!data.packetLoss?.unavailable) add('packet', warning);
-            } else if (warning === 'Browser timer resolution limited some latency samples') {
-                if (!limited) add('latency', warning);
-            } else {
-                add(warning === 'Loaded-latency overlap was incomplete' ? 'latency' : 'confidence', String(warning));
+            } else if (warning === 'Loaded-latency overlap was incomplete') {
+                add('latency', warning);
+            } else if (String(warning).startsWith('Below the high-confidence minimum')) {
+                add('confidence', warning);
             }
         }
-        // Always show exclusions beside the affected RTT. Escalate them
-        // here when the sample minimum was missed or could not be checked.
-        if (limited && data.testConfidence?.metrics?.sampleCount?.adequate !== true) add('latency', clockExclusions(limited));
         if (data.packetLoss?.unavailable) {
             const reason = data.packetLoss.reason || 'Packet path unavailable';
             add('packet', `Not measured. ${reason.replace(/\.$/, '')}.`);
         }
-        if (data.httpTransport?.latency?.fallbackUsed) add('transport', `Latency used HTTP fallback: ${data.httpTransport.latency.fallbackReason || 'WebSocket unavailable'}.`);
-        if (data.error) add('test', `Test incomplete: ${data.error.message || data.error}.`);
-        if (data.sharedResult) add('shared', 'Shared links contain a compact subset; full receipts require the original JSON export.');
+        if (data.error) add('test', `Test incomplete. ${data.error.message || data.error}`);
+        if (data.sharedResult) add('shared', 'Shared results omit full receipts. See the original JSON export for details.');
         return [...entries.values()];
     }
 
@@ -107,7 +112,7 @@
             button.setAttribute('aria-controls', `panel-${section}`);
             button.addEventListener('click', () => open(section));
             const message = root.document.createElement('span');
-            message.textContent = phosphor ? text.replace(/[—–]/g, '-').replaceAll('…', '...').replaceAll('·', '|') : text;
+            message.textContent = ascii(text);
             item.append(button, message);
             list.append(item);
         }
@@ -233,7 +238,7 @@
         const list = root.document.createElement('dl'); list.className = 'evidence-table';
         for (const [key, value] of entries) {
             const row = root.document.createElement('div');
-            const term = root.document.createElement('dt'); term.textContent = key;
+            const term = root.document.createElement('dt'); term.textContent = ascii(key);
             const description = root.document.createElement('dd'); description.textContent = printable(value);
             row.append(term, description); list.append(row);
         }
@@ -322,7 +327,7 @@
             const row = root.document.createElement('div'); row.className = 'connection-branch';
             for (const [index, text] of [branch.from, branch.link, branch.to].entries()) {
                 if (index) { const rule = root.document.createElement('span'); rule.className = 'ribbon-rule'; rule.setAttribute('aria-hidden', 'true'); row.append(rule); }
-                const label = root.document.createElement('span'); label.className = index === 1 ? 'ribbon-link' : 'ribbon-node'; label.textContent = text; row.append(label);
+                const label = root.document.createElement('span'); label.className = index === 1 ? 'ribbon-link' : 'ribbon-node'; label.textContent = ascii(text); row.append(label);
             }
             ribbon.append(row);
         }
@@ -342,7 +347,7 @@
                 const validTime = Number.isFinite(event.observedAt) && Number.isFinite(date.getTime());
                 time.textContent = validTime ? `${[date.getHours(), date.getMinutes(), date.getSeconds()].map(value => String(value).padStart(2, '0')).join(':')}.${String(date.getMilliseconds()).padStart(3, '0')}` : 'Time unknown';
                 if (validTime) time.dateTime = date.toISOString();
-                const text = root.document.createElement('p'); text.textContent = eventDescription(event);
+                const text = root.document.createElement('p'); text.textContent = ascii(eventDescription(event));
                 line.append(time, text); target.append(line);
             }
         }
@@ -356,7 +361,7 @@
         }
         if (result?.endTime != null) {
             renderEvents();
-            node('rawEvidence').textContent = JSON.stringify(result, null, 2);
+            node('rawEvidence').textContent = asciiJSON(result);
         } else if (eventFrame === null) {
             eventFrame = root.requestAnimationFrame(() => {
                 eventFrame = null;
@@ -382,7 +387,7 @@
     function render() {
         const data = result;
         renderConnection(); renderEvents();
-        node('rawEvidence').textContent = data ? JSON.stringify(data, null, 2) : 'No measurement yet.';
+        node('rawEvidence').textContent = data ? asciiJSON(data) : 'No measurement yet.';
         for (const id of ['copyEvidenceBtn', 'downloadEvidenceBtn']) node(id).disabled = !data;
         renderNotes(data);
         fillFields(node('overviewEvidence'), data ? fields({ testTime: data.startTime ? new Date(data.startTime).toISOString() : null, durationMs: data.endTime && data.startTime ? data.endTime - data.startTime : null, sharedResult: data.sharedResult === true, ...data.meta }) : []);
@@ -404,12 +409,14 @@
                 ['Summary statistic', condition === 'unloaded' ? 'R-7 median; first 2 valid probes excluded, then IQR filter' : 'R-7 p90; overlap required, then IQR filter'],
                 ['Distribution', 'All resolved, overlap-verified probes; no summary trimming']
             ];
-            if (evidence.belowResolution) details.push(['Browser clock', clockExclusions(evidence.belowResolution, true)]);
+            const train = condition === 'unloaded' && data?.idleEchoTrain;
+            if (train) details.push(['Serial echo mean', `${train.meanMs.toFixed(2)} ms over ${train.count} consecutive echoes in ${train.durationMs.toFixed(2)} ms, including browser turnaround`]);
+            if (evidence.belowResolution) details.push(['Browser clock', clockExclusions(evidence.belowResolution)]);
             fillFields(node(`${condition}LatencyEvidence`), details.concat(fields(evidence), fields(data?.httpTransport?.latency ? { sessionWarmups: data.httpTransport.latency.warmupRequests, protocol: data.httpTransport.latency.webSocket?.protocol, fallback: data.httpTransport.latency.fallbackUsed ? data.httpTransport.latency.fallbackReason : 'Not used' } : null)));
             const samples = (data?.latencySamples || []).filter(s => s.condition === condition).concat((data?.discardedLatencySamples || []).filter(s => s.condition === condition));
             table(node(`${condition}SampleEvidence`), samples, [['#', (_, i) => i + 1], ['RTT ms', s => s.timingResolutionLimited ? 'Below resolution' : number(s.rttMs)], ['Transport', s => s.probeTransport], ['Reuse', s => s.connectionReused], ['Overlap', s => s.loadOverlapped], ['Discard reason', s => s.discardReason || dash]]);
             const line = [`${evidence.accepted}/${evidence.observed} accepted`];
-            if (evidence.belowResolution) line.push(`${evidence.belowResolution} below timer resolution`);
+            if (train) line.push(`${train.meanMs.toFixed(2)} ms serial mean (${train.count} echoes)`);
             line.push(evidence.transport, `${evidence.connectionReused} reused`);
             node(`${condition}LatencyEvidenceLine`).textContent = data ? line.join(separator) : 'View sample evidence';
             const displayedMedian = condition === 'unloaded' && Number.isFinite(data?.summary?.latencyUnloadedMs) ? data.summary.latencyUnloadedMs : evidence.median;
@@ -471,7 +478,7 @@
                 else if (event.key === 'Escape') { event.preventDefault(); back(); }
             });
         }
-        node('copyEvidenceBtn').addEventListener('click', () => root.document.dispatchEvent(new CustomEvent('netspeed:copy-evidence', { detail: { json: JSON.stringify(result, null, 2) } })));
+        node('copyEvidenceBtn').addEventListener('click', () => root.document.dispatchEvent(new CustomEvent('netspeed:copy-evidence', { detail: { json: asciiJSON(result) } })));
         node('downloadEvidenceBtn').addEventListener('click', () => root.document.dispatchEvent(new CustomEvent('netspeed:download-evidence')));
         root.document.querySelector('.event-history')?.addEventListener('toggle', renderEvents);
         root.document.addEventListener('netspeed:chart-sample', event => {
@@ -485,7 +492,7 @@
         });
         render();
     }
-    const api = { snapshot, latencyEvidence, throughputEvidence, windowSamples, measurementSignature, connectionBranches, sampleStrip, eventDescription, measurementNotes, fields, setResults, updateLive, appendEvent, open, select, inspect, getResults: () => snapshot(result) };
+    const api = { ascii, asciiJSON, snapshot, latencyEvidence, throughputEvidence, windowSamples, measurementSignature, connectionBranches, sampleStrip, eventDescription, measurementNotes, fields, setResults, updateLive, appendEvent, open, select, inspect, getResults: () => snapshot(result) };
     if (typeof module === 'object' && module.exports) module.exports = api;
     if (root.document) {
         root.NetspeedEvidence = api;

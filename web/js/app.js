@@ -6,13 +6,12 @@
     'use strict';
 
     const phosphor = document.body.dataset.interface === 'phosphor';
-    const dash = phosphor ? '-' : '—';
-    const separator = phosphor ? ' | ' : ' · ';
-    const ellipsis = phosphor ? '...' : '…';
-    const plusMinus = phosphor ? '+/-' : '±';
-    const trendArrows = phosphor
-        ? { stable: '=', improving: '^', degrading: 'v' }
-        : { stable: '→', improving: '↑', degrading: '↓' };
+    const dash = '-';
+    const separator = ' | ';
+    const ellipsis = '...';
+    const plusMinus = '+/-';
+    const trendArrows = { stable: '=', improving: '^', degrading: 'v' };
+    const { ascii, asciiJSON } = window.NetspeedEvidence;
 
     // Application state
     const state = {
@@ -298,7 +297,7 @@
 
         const messageEl = elements.toast.querySelector('.toast-message');
         if (messageEl) {
-            messageEl.textContent = message;
+            messageEl.textContent = ascii(message);
         }
 
         elements.toast.classList.add('show');
@@ -919,9 +918,9 @@
         const serverLocation = state.locations.find(l => l.iata === state.meta.colo);
 
         if (elements.serverLocation) {
-            elements.serverLocation.textContent = serverLocation
+            elements.serverLocation.textContent = ascii(serverLocation
                 ? `${serverLocation.city}, ${serverLocation.region || serverLocation.cca2}`
-                : state.meta.colo;
+                : state.meta.colo);
         }
 
         if (elements.clientNetwork) {
@@ -929,7 +928,7 @@
                 ? `Network estimated from server IP ${state.meta.geoIpLookupIp}`
                 : '';
             if (state.meta.asOrganization && state.meta.asOrganization !== 'Unknown' && state.meta.asn > 0) {
-                elements.clientNetwork.textContent = `${state.meta.asOrganization} (AS${state.meta.asn})`;
+                elements.clientNetwork.textContent = `${ascii(state.meta.asOrganization)} (AS${state.meta.asn})`;
             } else if (state.meta.asn > 0) {
                 elements.clientNetwork.textContent = `AS${state.meta.asn}`;
             } else {
@@ -952,12 +951,12 @@
             if (state.meta.city && state.meta.city !== 'Unknown') parts.push(state.meta.city);
             if (state.meta.region && state.meta.region !== 'Unknown') parts.push(state.meta.region);
             if (state.meta.country) parts.push(state.meta.country);
-            elements.clientLocation.textContent = parts.length > 0 ? parts.join(', ') : 'Unknown';
+            elements.clientLocation.textContent = parts.length > 0 ? ascii(parts.join(', ')) : 'Unknown';
             if (parts.length && state.meta.geoIpLookupIp) elements.clientLocation.textContent += ' (server estimate)';
         }
 
         if (elements.clientTimezone) {
-            elements.clientTimezone.textContent = state.meta.timezone || 'Unknown';
+            elements.clientTimezone.textContent = ascii(state.meta.timezone) || 'Unknown';
         }
 
         // Calculate and display distance to server
@@ -1008,6 +1007,7 @@
         if (document.body.dataset.interface === 'phosphor') {
             return terminalLocations(lat, lon, clientLat, clientLon);
         }
+        label = ascii(label);
         const both = Number.isFinite(clientLat) && Number.isFinite(clientLon);
         const dx = both ? ((clientLon - lon + 540) % 360) - 180 : 0;
         const dy = both ? lat - clientLat : 0;
@@ -1158,13 +1158,13 @@
     function updateTransferRange(direction, samples) {
         const node = document.getElementById(`${direction}Range`);
         const valid = samples.filter(Number.isFinite);
-        if (node && valid.length) node.textContent = `${Math.min(...valid).toFixed(1)}${phosphor ? '-' : '–'}${Math.max(...valid).toFixed(1)} Mbps`;
+        if (node && valid.length) node.textContent = `${Math.min(...valid).toFixed(1)}-${Math.max(...valid).toFixed(1)} Mbps`;
     }
 
     function updateTransportEvidence(evidence) {
         const set = (id, text) => {
             const node = document.getElementById(id);
-            if (node) node.textContent = text;
+            if (node) node.textContent = ascii(text);
         };
         const latency = evidence?.latency;
         const selection = evidence?.selection;
@@ -1395,7 +1395,7 @@
                 elements.packetLossFill.style.width = '0%';
             }
             if (elements.packetLossDetail) {
-                elements.packetLossDetail.textContent = errorMsg;
+                elements.packetLossDetail.textContent = ascii(errorMsg);
             }
             if (elements.packetsReceived) {
                 elements.packetsReceived.textContent = 'Not measured';
@@ -1517,11 +1517,11 @@
      * Format time for display
      */
     function formatTime(date) {
-        return date.toLocaleTimeString('en-US', {
+        return ascii(date.toLocaleTimeString('en-US', {
             hour: '2-digit',
             minute: '2-digit',
             second: '2-digit'
-        });
+        }));
     }
 
     /**
@@ -2295,7 +2295,7 @@
 
         // Show server if available
         if (results.server && elements.serverLocation) {
-            elements.serverLocation.textContent = results.server;
+            elements.serverLocation.textContent = ascii(results.server);
         }
 
         // Update UI to show this is a shared result
@@ -2357,7 +2357,7 @@
      * Download results as JSON
      */
     function downloadResults() {
-        const json = state.evidence ? JSON.stringify(state.evidence, null, 2) : SpeedTest.exportResults();
+        const json = state.evidence ? asciiJSON(state.evidence) : SpeedTest.exportResults();
         const blob = new Blob([json], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
 
@@ -2411,7 +2411,7 @@
     function showNotification(message, type = 'success') {
         const notification = document.createElement('div');
         notification.className = `notification notification-${type}`;
-        notification.textContent = message;
+        notification.textContent = ascii(message);
 
         document.body.appendChild(notification);
 
@@ -2721,9 +2721,10 @@
             const warnings = Array.isArray(confidence.warnings) ? confidence.warnings : [];
             elements.confidenceWarnings.replaceChildren();
             for (const warning of warnings) {
+                if (warning === 'Browser timer resolution limited some latency samples' && timing.resolutionLimitedSamples) continue;
                 const item = document.createElement('div');
                 item.className = 'confidence-warning';
-                item.textContent = String(warning);
+                item.textContent = ascii(warning);
                 elements.confidenceWarnings.append(item);
             }
         }

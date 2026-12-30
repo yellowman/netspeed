@@ -291,14 +291,27 @@ warmup removal, and resolved-sample adequacy counts. If no resolved latency
 samples remain after preprocessing, the browser reports the corresponding
 latency and jitter summaries as `null`; grades requiring those measurements are
 `Incomplete`. Censored measured samples affect the confidence timing gate.
-The browser reports their count beside each latency figure and adds a
-measurement note if sample adequacy fails or is unknown.
+The browser retains the exclusion count in each condition's evidence.
+Only the actual sample shortfall warrants a sample-count note.
 `testConfidence.metrics.timingAccuracy` records `resolutionLimitedSamples`
 and `fallbackTiming` separately. The transport evidence counts zero-tick echoes
 under `httpTransport.latency.webSocket.timingResolutionLimitedMessages`,
 including unreported transport warmups. A censored echo alone does not trigger
 HTTP fallback. Negative and non-finite intervals are still errors and trigger
 the normal permanent fallback.
+
+On fast WebSocket paths the browser can measure the elapsed time of a
+sequence of existing idle probes. The client uses this mode if any of the
+first three echoes took zero ticks, or if the page lacks cross-origin
+isolation and the initial median is at most 2 ms. Progress rendering waits
+until the group ends. If the group has taken 50 ms before the next probe,
+the remaining probes resume the usual batching strategy.
+A complete group of at least four consecutive WebSocket echoes with a
+positive elapsed interval and at least one censored echo produces
+`idleEchoTrain`. Its `meanMs` equals `durationMs / count`, including the
+browser's turnaround between messages. The group contributes no additional
+samples. It never replaces an RTT, enters the summary or changes the
+confidence and overlap rules.
 
 Accepted samples label `probeTransport`, `probeMethod`, `probePath`,
 `webSocketProtocol`, and any `probeFallbackReason`. Cloudflare compatibility
