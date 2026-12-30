@@ -37,6 +37,8 @@ for (const [pageName, variant] of [['index.html', 'standard'], ['alternate.html'
     assert.doesNotMatch(bootstrap, /fonts\.googleapis|fonts\.gstatic|apple2|alternate\.css|phosphor\.css/);
     if (variant === 'phosphor') {
         assert.match(html, /id="terminalColumns"/);
+        assert.match(html, /value="40"/);
+        assert.doesNotMatch(bootstrap, /leaflet|unpkg/);
         assert.match(html, /value="80"/); assert.match(html, /value="132"/);
         assert.match(html, /F1 Details/); assert.match(html, /F4 Packet/);
         assert.match(styles, /GlassTTYVT220/);

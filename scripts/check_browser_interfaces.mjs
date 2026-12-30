@@ -190,7 +190,7 @@ try {
                 }
                 if (document.body.dataset.interface === 'phosphor') {
                     const columns = document.querySelector('#terminalColumns');
-                    for (const value of ['132', '80']) {
+                    for (const value of ['132', '40', '80']) {
                         columns.value = value; columns.dispatchEvent(new Event('change'));
                         assert(document.body.dataset.columns === value, 'terminal column selection');
                         assert(document.documentElement.scrollWidth <= innerWidth, 'terminal column overflow');

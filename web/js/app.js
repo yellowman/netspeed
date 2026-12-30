@@ -188,10 +188,6 @@
         elements.themeToggle?.addEventListener('click', toggleTheme);
         document.addEventListener('netspeed:copy-evidence', event => copyToClipboard(event.detail.json));
         document.addEventListener('netspeed:download-evidence', downloadResults);
-        document.addEventListener('netspeed:terminal-width', () => {
-            updateDownloadSparkline();
-            updateUploadSparkline();
-        });
 
         // Learn more modal
         document.querySelector('#aboutTest')?.addEventListener('click', () => openModal('learnMoreModal'));
@@ -1028,7 +1024,7 @@
         }
 
         // Only render map once (don't reset on each test start)
-        if (elements.mapContainer && typeof L !== 'undefined' && serverLocation && (serverLocation.lat != null && serverLocation.lon != null) && !state.mapRendered) {
+        if (elements.mapContainer && (typeof L !== 'undefined' || document.body.dataset.interface === 'phosphor') && serverLocation && (serverLocation.lat != null && serverLocation.lon != null) && !state.mapRendered) {
             const clientLat = state.meta.latitude;
             const clientLon = state.meta.longitude;
             const hasClientLocation = (clientLat != null && clientLon != null) && (clientLat !== 0 || clientLon !== 0);
@@ -1045,11 +1041,23 @@
         }
     }
 
+    // The terminal uses the same location data without fetching map tiles.
+    function terminalLocations(serverLat, serverLon, clientLat, clientLon) {
+        const lines = [];
+        for (const [name, lat, lon] of [['CLIENT', clientLat, clientLon], ['SERVER', serverLat, serverLon]]) {
+            if (Number.isFinite(lat) && Number.isFinite(lon)) {
+                lines.push(`${name}  ${lat.toFixed(3)}, ${lon.toFixed(3)}`);
+            }
+        }
+        elements.mapContainer.textContent = lines.join('\n');
+    }
+
     /**
      * Render map showing server location only (using Leaflet)
      */
     function renderMap(lat, lon, label) {
         if (!elements.mapContainer) return;
+        if (document.body.dataset.interface === 'phosphor') return terminalLocations(lat, lon);
         if (typeof L === 'undefined') {
             elements.mapContainer.textContent = 'Map unavailable. Location details remain available above.';
             return;
@@ -1087,6 +1095,7 @@
      */
     function renderMapWithBothLocations(serverLat, serverLon, serverLabel, clientLat, clientLon) {
         if (!elements.mapContainer) return;
+        if (document.body.dataset.interface === 'phosphor') return terminalLocations(serverLat, serverLon, clientLat, clientLon);
         if (typeof L === 'undefined') {
             elements.mapContainer.textContent = 'Map unavailable. Location details remain available above.';
             return;

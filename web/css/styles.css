@@ -41,7 +41,7 @@ body[data-interface="phosphor"] {
     --surface: #070b08; --surface-muted: #111a15; --text: #c5dfcb;
     --surface-1: #111a15; --surface-2: #172119; --surface-3: #1b2a1f;
     --muted: #90aa96; --rule: #25362a; --strong-rule: #354c3b; --accent: #93d6a4; --success: var(--accent);
-    --warning: #d9b260; --error: #ee8890; --font: GlassTTYVT220, var(--mono); --radius: 0;
+    --warning: var(--text); --error: var(--text); --font: GlassTTYVT220, var(--mono); --radius: 0;
 }
 body {
     /* Compatibility names used by the measurement renderer all share one accent. */
@@ -549,25 +549,36 @@ body[data-interface="standard"]:not([data-run-state="running"]) #progressStatus 
 
 /* Phosphor uses a real fixed-cell display, not dashboard cards in green. */
 body[data-interface="phosphor"] { font: 20px/20px var(--font); -webkit-font-smoothing: auto; }
-body[data-interface="phosphor"] .app-shell { width: calc(80ch + 32px); max-width: 100%; padding: 0 16px; }
+body[data-interface="phosphor"] .app-shell { container-type: inline-size; width: calc(80ch + 32px); max-width: 100%; padding: 0 16px; }
 body[data-interface="phosphor"][data-columns="132"] .app-shell { width: calc(132ch + 32px); }
-body[data-interface="phosphor"] h1, body[data-interface="phosphor"] h2, body[data-interface="phosphor"] h3,
-body[data-interface="phosphor"] p, body[data-interface="phosphor"] button, body[data-interface="phosphor"] select,
-body[data-interface="phosphor"] dt, body[data-interface="phosphor"] dd, body[data-interface="phosphor"] table,
-body[data-interface="phosphor"] summary, body[data-interface="phosphor"] .app-footer,
-body[data-interface="phosphor"] .result-state, body[data-interface="phosphor"] .figure-summary,
-body[data-interface="phosphor"] .evidence-note, body[data-interface="phosphor"] .evidence-link,
-body[data-interface="phosphor"] .result-context, body[data-interface="phosphor"] .presentation-label,
-body[data-interface="phosphor"] .progress-inline, body[data-interface="phosphor"] .section-heading > span,
-body[data-interface="phosphor"] .measurement-figure figcaption > span, body[data-interface="phosphor"] .latency-summary,
-body[data-interface="phosphor"] .latency-delta, body[data-interface="phosphor"] .delivery-summary dd,
-body[data-interface="phosphor"] .wordmark, body[data-interface="phosphor"] #rawEvidence {
-    font: inherit; letter-spacing: 0; text-shadow: none;
+body[data-interface="phosphor"][data-columns="40"] .app-shell { width: calc(40ch + 32px); }
+/* One cell size for the entire screen, including empty plots, tables and dialogs. */
+body[data-interface="phosphor"] #app * {
+    font: inherit; letter-spacing: 0; text-shadow: none; font-synthesis: none;
 }
+body[data-interface="phosphor"] #app { overflow-wrap: anywhere; }
+body[data-interface="phosphor"] :is(select, .inspection-command select) {
+    appearance: none; padding: 0 1ch; border: 0; cursor: pointer;
+    background: var(--surface); color: var(--accent); max-width: 100%;
+}
+body[data-interface="phosphor"] :is(select, .btn-primary:enabled, .evidence-tabs [aria-selected="true"], .stage-rail .is-running .stage-marker, :focus-visible, button:enabled:hover, a:hover) {
+    color: var(--surface); background: var(--accent);
+}
+body[data-interface="phosphor"] summary { list-style: none; padding: 0; }
+body[data-interface="phosphor"] summary::-webkit-details-marker { display: none; }
+body[data-interface="phosphor"] details > summary::before { content: '+ '; transform: none; color: inherit; }
+body[data-interface="phosphor"] details[open] > summary::before { content: '- '; }
+body[data-interface="phosphor"] .connection-map { white-space: pre-wrap; height: auto; margin-top: 20px; }
+body[data-interface="phosphor"] :is(.connection-map, .loss-timeline):empty { display: none; }
+body[data-interface="phosphor"] .empty-figure { justify-content: start; align-items: start; border: 0; }
+body[data-interface="phosphor"] .throughput-plot:has(.empty-figure) { height: auto; }
+body[data-interface="phosphor"] .latency-box-plot:empty { min-height: 0; }
+body[data-interface="phosphor"] .measurement-notes { border: 0; padding: 0; margin-bottom: 20px; }
+body[data-interface="phosphor"] .measurement-notes ul { list-style: '! '; padding-left: 2ch; }
+body[data-interface="phosphor"] .measurement-notes li { padding: 0; }
 body[data-interface="phosphor"] .app-nav { height: 60px; gap: 2ch; }
-body[data-interface="phosphor"] .nav-tools { gap: 2ch; font: inherit; }
+body[data-interface="phosphor"] .nav-tools { gap: 2ch; }
 .terminal-width { display: flex; align-items: center; gap: 1ch; }
-.terminal-width select { color: var(--accent); background: transparent; border: 0; padding: 0; }
 body[data-interface="phosphor"] .result-header { padding-top: 20px; }
 body[data-interface="phosphor"] .presentation-label { display: none; }
 body[data-interface="phosphor"] .result-context { display: block; margin-top: 20px; }
@@ -584,25 +595,27 @@ body[data-interface="phosphor"] .terminal-metrics th:first-child { text-align: l
 .terminal-metrics tbody tr:last-child td { color: var(--muted); }
 body[data-interface="phosphor"] .action-bar { flex-wrap: wrap; gap: 20px; padding-bottom: 20px; }
 body[data-interface="phosphor"] .action-buttons { flex-wrap: wrap; gap: 1ch 2ch; }
-body[data-interface="phosphor"] .btn { background: transparent; color: var(--accent); padding: 0; border: 0; text-decoration: underline; }
+body[data-interface="phosphor"] .btn { background: transparent; color: var(--accent); padding: 0; border: 0; }
+body[data-interface="phosphor"] .btn-primary { padding: 0 1ch; text-decoration: none; }
 body[data-interface="phosphor"] .text-button { padding: 0; }
 body[data-interface="phosphor"] .progress-inline { min-width: 0; }
 body[data-interface="phosphor"] .progress-track, body[data-interface="phosphor"] .quiet-meter { display: none; }
 .function-keys { display: flex; flex-wrap: wrap; gap: 0 2ch; padding: 20px 0; border-bottom: 1px solid var(--rule); }
 .function-keys button { border: 0; background: transparent; padding: 0; color: var(--accent); }
-body[data-interface="phosphor"] .stage-rail { padding: 20px 0; gap: 1ch; flex-wrap: wrap; }
-body[data-interface="phosphor"] .stage-rail li { flex: 1 0 auto; font: inherit; }
-body[data-interface="phosphor"] .stage-rail b { font: inherit; }
+body[data-interface="phosphor"] .stage-rail { padding: 20px 0; gap: 0 1ch; flex-wrap: wrap; }
+body[data-interface="phosphor"] .stage-rail li { flex: 1 0 auto; }
+body[data-interface="phosphor"] .stage-marker { grid-row: auto; }
 body[data-interface="phosphor"] .stage-select { grid-template-columns: 1ch auto; gap: 0 1ch; }
 body[data-interface="phosphor"] .stage-rail [data-stage-state], body[data-interface="phosphor"] .stage-rail time { display: none; }
-body[data-interface="phosphor"] .stage-rail .is-succeeded .stage-marker::after { font: 20px/20px var(--font); }
+body[data-interface="phosphor"] #app .stage-rail .is-succeeded .stage-marker { font-size: 0; }
+body[data-interface="phosphor"] .stage-rail .is-succeeded .stage-marker::after { content: '+'; font: 20px/20px var(--font); }
 body[data-interface="phosphor"] .measurement-layout { padding-top: 20px; }
 body[data-interface="phosphor"] .measurement-section { margin-bottom: 20px; padding-bottom: 20px; }
 body[data-interface="phosphor"] .section-heading { margin-bottom: 20px; flex-wrap: wrap; }
 body[data-interface="phosphor"] .throughput-grid { gap: 4ch; }
 body[data-interface="phosphor"] .measurement-figure figcaption { flex-wrap: wrap; }
 body[data-interface="phosphor"] .throughput-plot { height: 160px; margin: 20px 0; }
-.terminal-plot { font: inherit; line-height: 20px; white-space: pre; margin: 0; color: var(--accent); }
+.terminal-plot { font: inherit; line-height: 20px; white-space: pre; overflow-x: auto; margin: 0; color: var(--accent); }
 body[data-interface="phosphor"] .latency-grid { gap: 2ch; }
 body[data-interface="phosphor"] .latency-box-plot { min-height: 60px; margin-top: 20px; }
 body[data-interface="phosphor"] .latency-summary { margin-top: 20px; }
@@ -611,20 +624,27 @@ body[data-interface="phosphor"] .evidence-table > div { padding: 0; border: 0; g
 body[data-interface="phosphor"] .evidence-table dt { flex-basis: 36%; }
 body[data-interface="phosphor"] .evidence-table dd { text-align: left; flex: 1; }
 body[data-interface="phosphor"] .evidence-tabs { gap: 0 2ch; }
-body[data-interface="phosphor"] .evidence-tabs button { padding: 0 0 20px; border-bottom-width: 1px; }
+body[data-interface="phosphor"] .evidence-tabs button { padding: 0; border: 0; }
 body[data-interface="phosphor"] .modal-content { border-radius: 0; }
-body[data-interface="phosphor"] .inspection-command { gap: 1ch; }
+body[data-interface="phosphor"] .inspection-command { gap: 1ch; flex-wrap: wrap; }
 body[data-interface="phosphor"] #rawEvidence { padding: 20px 2ch; border-radius: 0; background: transparent; }
-body[data-interface="phosphor"] .confidence-icon { border-radius: 0; }
+body[data-interface="phosphor"] .confidence-icon { width: 1ch; height: auto; margin-right: 1ch; background: none; }
+body[data-interface="phosphor"] .confidence-icon.pass::before { content: '+'; }
+body[data-interface="phosphor"] .confidence-icon.fail::before { content: '!'; }
 body[data-interface="phosphor"] .app-footer { gap: 2ch; padding: 20px 0; }
 body[data-interface="phosphor"] .app-footer nav { gap: 2ch; flex-wrap: wrap; }
-@media (max-width: 800px) {
+@container (max-width: 79ch) {
     body[data-interface="phosphor"] .throughput-grid, body[data-interface="phosphor"] .latency-grid,
     body[data-interface="phosphor"] .latency-detail-grid, body[data-interface="phosphor"] .extended-grid { grid-template-columns: 1fr; gap: 20px; }
 }
-@media (max-width: 480px) {
+@container (max-width: 54ch) {
     body[data-interface="phosphor"] .app-nav { height: auto; min-height: 60px; flex-wrap: wrap; padding: 20px 0; }
     body[data-interface="phosphor"] .app-footer { flex-wrap: wrap; }
-    body[data-interface="phosphor"] .terminal-metrics th:first-child { width: 4ch; font-size: 14px; }
-    body[data-interface="phosphor"] .terminal-metrics th, body[data-interface="phosphor"] .terminal-metrics td { font-size: 16px; }
+    body[data-interface="phosphor"] .result-heading { flex-wrap: wrap; gap: 0 2ch; }
+    body[data-interface="phosphor"] .terminal-metrics th:first-child { display: none; }
+    body[data-interface="phosphor"] .delivery-summary { grid-template-columns: 1fr 1fr; }
+    body[data-interface="phosphor"] .action-bar { align-items: start; flex-direction: column; }
+}
+@container (max-width: 35ch) {
+    body[data-interface="phosphor"] .terminal-metrics { table-layout: auto; }
 }

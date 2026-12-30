@@ -16,7 +16,7 @@ Conflicts in the original brief are resolved in favor of its later sections.
 Subsequent project decisions take precedence over that brief: Standard and
 Observatory have distinct, deliberate material identities, not merely different
 density on a visually neutral page. Phosphor is a full VT220-era terminal
-presentation with selectable 80/132-column modes.
+presentation with selectable 40/80/132-column modes.
 
 Measurement meanings and calculations remain governed by
 [Measurement protocol v2](MEASUREMENT_PROTOCOL_V2.md) and
@@ -42,7 +42,7 @@ The governing principle is:
 | --- | --- | --- |
 | Standard | Premium carrier-grade infrastructure product | Fastest comprehension |
 | Observatory | Dark precision measurement workstation | Evidence and diagnosis |
-| Phosphor | VT220-era monochrome terminal, 80/132 columns | Dense technical inspection |
+| Phosphor | VT220-era monochrome terminal, 40/80/132 columns | Dense technical inspection |
 
 All three share the same measurement model, terminology, result availability,
 warning semantics, action order, detail sections, and component vocabulary.
@@ -159,7 +159,7 @@ clarifies grouping or interaction. Avoid a container around a card around a
 chart around a footer. Most sections should sit directly on the page background.
 
 Phosphor uses character cells and line heights instead of rounded web-card
-geometry; its 80/132-column rules are defined below.
+geometry; its 40/80/132-column rules are defined below.
 
 ### Surfaces and borders
 
@@ -511,7 +511,7 @@ commands, plots, detail tables, inspection sections, and footer. Browser-native
 semantics and accessibility remain underneath; modern web-dashboard chrome does
 not appear on top.
 
-- Offer 80 and 132 columns, default to 80, and remember the user's choice.
+- Offer 40, 80 and 132 columns, default to 80, and remember the user's choice.
 - Budget the central data area in character cells, including rules and column
   gutters. Center it within the browser viewport instead of stretching rows.
 - Use 132 columns for more side-by-side evidence, not larger decoration.
@@ -530,9 +530,9 @@ not appear on top.
 
 Use a near-black background, soft phosphor-green primary text, dimmer green
 secondary text, very dim green dividers, and a brighter green active state.
-Amber and red are reserved for real warnings and errors. No green gradients or
-bright green filled meters. Text bloom, if used, must be barely perceptible;
-scanlines are optional and must never be more noticeable than the data.
+Use text and punctuation for warnings and errors. Display endpoint coordinates
+in place of interactive map tiles. Keep inverse video for active controls.
+Avoid green gradients and filled meters. Keep any text bloom or scanlines subtle.
 
 Use the locally served [Glass TTY VT220 font](web/fonts/README.md), with its
 20-pixel rendering size as the baseline and a fixed-cell monospace fallback.

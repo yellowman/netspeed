@@ -64,11 +64,31 @@ const Charts = (function() {
         return { text: `${med.toFixed(1)} ${unit}\n${line.join('')}\n${min.toFixed(1)} - ${max.toFixed(1)} ${unit}`, stats: { min, max, median: med, average: sorted.reduce((sum, value) => sum + value, 0) / sorted.length } };
     }
 
-    function showTerminalPlot(container, text) {
+    // A change of columns, viewport or font can invalidate every character plot,
+    // including plots first drawn while a details panel was closed.
+    const terminalRenderers = new WeakMap();
+    let terminalResize;
+    function showTerminalPlot(container, render) {
         const pre = document.createElement('pre');
-        pre.className = 'terminal-plot'; pre.textContent = text;
+        pre.className = 'terminal-plot';
         container.replaceChildren(pre);
-        return pre;
+        let columns = 0;
+        const redraw = () => {
+            const width = terminalColumns(container);
+            if (columns === width) return;
+            columns = width;
+            const plot = render(width);
+            pre.textContent = plot.text;
+            return plot.stats;
+        };
+        if (typeof ResizeObserver !== 'undefined') {
+            terminalResize ??= new ResizeObserver(entries => {
+                for (const { target } of entries) terminalRenderers.get(target)?.();
+            });
+            terminalRenderers.set(pre, redraw);
+            terminalResize.observe(pre);
+        }
+        return { pre, stats: redraw() };
     }
 
     /**
@@ -78,7 +98,9 @@ const Charts = (function() {
      * @param {Object} options - Chart options
      */
     function sparkline(container, data, options = {}) {
-        if (document.body?.dataset?.interface === 'phosphor') return showTerminalPlot(container, terminalTrace(data || [], terminalColumns(container)));
+        if (document.body?.dataset?.interface === 'phosphor') {
+            return showTerminalPlot(container, width => ({ text: terminalTrace(data || [], width) })).pre;
+        }
         const {
             width = 120,
             height = 40,
@@ -650,9 +672,7 @@ const Charts = (function() {
      */
     function boxPlot(container, data, options = {}) {
         if (document.body?.dataset?.interface === 'phosphor') {
-            const plot = terminalBoxPlot(data || [], terminalColumns(container, 24), options.unit || 'ms');
-            showTerminalPlot(container, plot.text);
-            return plot.stats;
+            return showTerminalPlot(container, width => terminalBoxPlot(data || [], width, options.unit || 'ms')).stats;
         }
         const {
             width = 300,

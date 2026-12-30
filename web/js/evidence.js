@@ -370,10 +370,9 @@
         if (columns) {
             const saved = localStorage.getItem('netspeed-terminal-columns');
             const apply = value => {
-                const valid = value === '132' ? '132' : '80';
+                const valid = ['40', '80', '132'].includes(value) ? value : '80';
                 columns.value = valid; root.document.body.dataset.columns = valid;
                 localStorage.setItem('netspeed-terminal-columns', valid);
-                root.document.dispatchEvent(new CustomEvent('netspeed:terminal-width'));
             };
             apply(saved);
             columns.addEventListener('change', () => apply(columns.value));

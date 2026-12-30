@@ -6,6 +6,9 @@ test('real browser loads the UI and verifies transfer receipts', async ({ page }
 
     await page.goto('/');
     await expect(page).toHaveTitle('NetSpeed - Network Speed Test');
+    const logo = page.getByRole('img', { name: 'NetSpeed', exact: true });
+    await expect(logo).toHaveAttribute('src', 'img/logo.svg');
+    expect(await logo.evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
     await expect(page.locator('#startTestBtn')).toBeVisible();
 
     const meta = await page.evaluate(async () => window.NetspeedApp.SpeedTest.fetchMeta());
@@ -335,7 +338,7 @@ for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
         });
         await expect(page.locator('#measurementNotes')).toContainText('Browser timer resolution limited 1 latency sample');
         await expect(page.locator('#measurementNotes')).toContainText('TURN relay unavailable');
-        await page.getByRole('button', { name: 'View details ↓', exact: true }).click();
+        await page.getByRole('button', { name: path === '/phosphor.html' ? 'View details' : 'View details ↓', exact: true }).click();
         await page.locator('#tab-latency').click();
         await page.keyboard.press('ArrowRight');
         await expect(page.locator('#tab-packet')).toBeFocused();
@@ -353,7 +356,7 @@ for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
                 expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
             }
             if (path === '/phosphor.html') {
-                for (const columns of ['132', '80']) {
+                for (const columns of ['132', '40', '80']) {
                     await page.locator('#terminalColumns').selectOption(columns);
                     await expect(page.locator('body')).toHaveAttribute('data-columns', columns);
                     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -428,4 +431,31 @@ test('Standard starts with one test control and keeps details accessible', async
     await expect(page.locator('#aboutTest')).toBeFocused();
     await page.getByRole('button', { name: 'View details ↓' }).click();
     await expect(page.locator('#panel-overview')).toBeVisible();
+});
+
+test('Phosphor keeps the README typeface and character cells from ready through inspection', async ({ page }) => {
+    await page.goto('/phosphor.html');
+    await page.evaluate(() => document.fonts.ready);
+    expect(await page.evaluate(() => [...document.fonts].some(face =>
+        face.family === 'GlassTTYVT220' && face.status === 'loaded'))).toBe(true);
+    await expect(page.locator('body')).toHaveAttribute('data-columns', '80');
+    for (const selector of ['.empty-figure', '#terminalColumns', '#detailsWorkspace summary', '.evidence-table dd', '#rawEvidence']) {
+        const cell = page.locator(selector).first();
+        await expect(cell).toHaveCSS('font-size', '20px');
+        await expect(cell).toHaveCSS('line-height', '20px');
+        await expect(cell).toHaveCSS('font-family', /GlassTTYVT220/);
+    }
+    await page.evaluate(() => {
+        window.NetspeedApp.Charts.sparkline(document.querySelector('#downloadSparkline'), [5, 10, 8]);
+        window.NetspeedApp.Charts.boxPlot(document.querySelector('#unloadedLatencyBoxPlot'), [5, 10, 8]);
+    });
+    for (const width of ['132', '40', '80']) {
+        await page.locator('#terminalColumns').selectOption(width);
+        await expect.poll(() => page.evaluate(() => [...document.querySelectorAll('.terminal-plot')].every(plot =>
+            plot.textContent.length && plot.scrollWidth <= plot.clientWidth))).toBe(true);
+    }
+    await page.locator('#terminalColumns').selectOption('40');
+    await page.reload();
+    await expect(page.locator('body')).toHaveAttribute('data-columns', '40');
+    await expect(page.locator('svg, canvas, .leaflet-container')).toHaveCount(0);
 });
