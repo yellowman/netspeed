@@ -315,7 +315,13 @@ increasing gap generation. A loaded probe is accepted only when:
 2. at least one measured transfer is active after the probe finishes; and
 3. the gap generation did not change during the probe.
 
-A worker entering an active interval wakes any waiting latency probe.
+Body starts wake waiting probes. The native C client prepares the request
+before waiting for load and takes its snapshots around the complete libcurl
+exchange or WebSocket echo. The wait and local validation are outside the
+probe interval. With parallel workers, the probe prefers up to three active
+bodies for at most 5 ms before accepting a single active body. A transfer
+never waits for the probe.
+
 Window shutdown also wakes the waiter if no transfer began. For browser HTTP
 probes the client takes the final activity snapshot when the response has
 been consumed. Waiting for the browser to publish Resource Timing data falls
@@ -327,8 +333,8 @@ of attempts left plus one. It waits at least half that interval and prefers
 the next body start during the second half. If the interval expires with a
 body already active, the probe can proceed immediately. Otherwise it waits
 for actual load. This leaves time for the last round trip while avoiding a
-series of probes that all start just before a body drains. Transfer workers
-never wait for the probe. The limit remains five attempts per target probe.
+series of probes that all start just before a body drains. The limit remains
+five attempts per target probe.
 Download activity spans response-body consumption. Upload activity begins with
 request-body transmission and remains active through verified receipt completion.
 

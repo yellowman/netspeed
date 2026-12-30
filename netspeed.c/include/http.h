@@ -65,6 +65,16 @@ typedef struct {
     void *opaque;
 } http_activity_t;
 
+/* Bracket the complete HTTP exchange, excluding local request preparation
+ * and response validation. A false start cancels before transmission. */
+typedef struct {
+    bool (*begin)(void *opaque);
+    void (*end)(void *opaque);
+    void *opaque;
+    int64_t started_at;
+    int64_t ended_at;
+} http_probe_t;
+
 int http_global_init(void);
 void http_global_cleanup(void);
 
@@ -86,7 +96,7 @@ int http_measure_download(http_session_t *session, const char *path,
                           int64_t expected_bytes, const http_activity_t *activity,
                           http_response_t *response);
 int http_measure_empty(http_session_t *session, const char *path,
-                       const char *method, http_response_t *response);
+                       const char *method, http_probe_t *probe, http_response_t *response);
 int http_measure_upload(http_session_t *session, const char *path,
                         int64_t bytes, const http_activity_t *activity,
                         size_t max_response, http_response_t *response);

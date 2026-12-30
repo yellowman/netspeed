@@ -475,7 +475,8 @@ static int finish_request(http_session_t *session, http_response_t *response,
 static int perform(http_session_t *session, const char *path, const char *method,
                    body_mode_t body_mode, size_t max_body,
                    int64_t expected_download, read_state_t *read_state,
-                   const http_activity_t *activity, http_response_t *response)
+                   const http_activity_t *activity, http_probe_t *probe,
+                   http_response_t *response)
 {
     response_init(response);
     if (!session || !session->easy || !session->client) {
@@ -528,7 +529,19 @@ static int perform(http_session_t *session, const char *path, const char *method
         curl_easy_setopt(session->easy, CURLOPT_HTTPGET, 1L);
     }
 
+    if (probe) {
+        if (probe->begin && !probe->begin(probe->opaque)) {
+            snprintf(session->error, sizeof(session->error), "latency window closed");
+            return ERR_TIMEOUT;
+        }
+        probe->started_at = timing_now_ms();
+    }
     CURLcode code = curl_easy_perform(session->easy);
+    if (probe) {
+        probe->ended_at = timing_now_ms();
+        if (probe->end)
+            probe->end(probe->opaque);
+    }
     if (read_state) {
         activity_end(read_state->activity, &read_state->activity_active);
     }
@@ -623,7 +636,7 @@ int http_get_json(http_session_t *session, const char *path,
                   size_t max_body, http_response_t *response)
 {
     return perform(session, path, "GET", BODY_BUFFER, max_body,
-                   -1, NULL, NULL, response);
+                   -1, NULL, NULL, NULL, response);
 }
 
 int http_post_json(http_session_t *session, const char *path,
@@ -667,17 +680,17 @@ int http_measure_download(http_session_t *session, const char *path,
         return ERR_ARGS;
     }
     return perform(session, path, "GET", BODY_DISCARD, 0,
-                   expected_bytes, NULL, activity, response);
+                   expected_bytes, NULL, activity, NULL, response);
 }
 
 int http_measure_empty(http_session_t *session, const char *path,
-                       const char *method, http_response_t *response)
+                       const char *method, http_probe_t *probe, http_response_t *response)
 {
     if (!method || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0)) {
         return ERR_ARGS;
     }
     return perform(session, path, method, BODY_DISCARD, 0, 0,
-                   NULL, NULL, response);
+                   NULL, NULL, probe, response);
 }
 
 int http_measure_upload(http_session_t *session, const char *path,
@@ -692,7 +705,7 @@ int http_measure_upload(http_session_t *session, const char *path,
         .activity = activity,
     };
     int result = perform(session, path, "POST",
-                         BODY_BUFFER, max_response, -1, &read_state, NULL, response);
+                         BODY_BUFFER, max_response, -1, &read_state, NULL, NULL, response);
     if (result == ERR_OK && read_state.transferred != bytes) {
         snprintf(session->error, sizeof(session->error),
                  "HTTP transport consumed %" PRId64 " upload bytes; expected %" PRId64,

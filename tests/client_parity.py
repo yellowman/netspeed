@@ -68,6 +68,10 @@ def compare_results(go_result: dict[str, object], c_result: dict[str, object], d
 def run_direction(fixture: Any, go_binary: Path, c_binary: Path, direction: str) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), fixture.ProtocolHandler)
     server.mode = "normal"  # type: ignore[attr-defined]
+    # Give both processes the same nominal RTT. With an immediate echo,
+    # scheduler jitter can put two independent sub-ms runs on opposite
+    # sides of the confidence threshold even with identical statistics.
+    server.websocket_echo_delay = 0.010  # type: ignore[attr-defined]
     server.websocket_lock = threading.Lock()  # type: ignore[attr-defined]
     server.websocket_upgrade_attempts = 0  # type: ignore[attr-defined]
     server.websocket_connections = 0  # type: ignore[attr-defined]

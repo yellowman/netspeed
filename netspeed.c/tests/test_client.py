@@ -139,6 +139,14 @@ class ProtocolHandler(BaseHTTPRequestHandler):
         self.send_header("X-Netspeed-Measurement", measurement)
 
     def _serve_ping(self, mode: str, *, head: bool = False) -> None:
+        if (mode == "cross-download-gap"
+                and parse_qs(urlsplit(self.path).query)["during"][0] == "download"):
+            # The sole worker cannot start its next GET until this body ends.
+            # A reply in the following body must still fail the overlap test.
+            next_get = self.server.next_get  # type: ignore[attr-defined]
+            next_get.clear()
+            if next_get.wait(timeout=2):
+                self.server.crossed_gaps += 1  # type: ignore[attr-defined]
         if mode == "websocket-reject":
             phase = parse_qs(urlsplit(self.path).query)["during"][0]
             with self.server.websocket_lock:  # type: ignore[attr-defined]
@@ -160,6 +168,8 @@ class ProtocolHandler(BaseHTTPRequestHandler):
     def _serve_download(self, parsed: object, mode: str) -> None:
         if not self._measurement_request_valid():
             return
+        if mode == "cross-download-gap":
+            self.server.next_get.set()  # type: ignore[attr-defined]
         query = parse_qs(parsed.query)  # type: ignore[attr-defined]
         try:
             size = int(query.get("n", ["-1"])[0])
@@ -333,6 +343,9 @@ class ProtocolHandler(BaseHTTPRequestHandler):
                     break
                 if mode == "websocket-bad-echo":
                     payload = payload[:-1] + bytes((payload[-1] ^ 0xFF,))
+                delay = getattr(self.server, "websocket_echo_delay", 0)
+                if delay:
+                    time.sleep(delay)
                 self._send_websocket_frame(0x2, payload)
                 with self.server.websocket_lock:  # type: ignore[attr-defined]
                     self.server.websocket_messages += 1  # type: ignore[attr-defined]
@@ -371,7 +384,7 @@ class ProtocolHandler(BaseHTTPRequestHandler):
                 "latitude": 0,
                 "longitude": 0,
                 "maxTransferBytes": MAX_TRANSFER,
-                "maxConcurrentTransfersPerClient": 8,
+                "maxConcurrentTransfersPerClient": 2 if mode == "cross-download-gap" else 8,
                 "measurementProtocolVersion": 1 if mode == "old-protocol" else 2,
                 "uploadReceiptVersion": 1,
                 "packetLossFrameVersion": 1,
@@ -383,7 +396,7 @@ class ProtocolHandler(BaseHTTPRequestHandler):
                     advertised.pop("webSocketPingPath", None)
                     advertised.pop("webSocketPingProtocol", None)
                     advertised.pop("webSocketPingPayloadBytes", None)
-                elif mode == "cold-latency":
+                elif mode in {"cold-latency", "cross-download-gap"}:
                     advertised.pop("webSocketPingPath", None)
                     advertised.pop("webSocketPingProtocol", None)
                     advertised.pop("webSocketPingPayloadBytes", None)
@@ -748,6 +761,13 @@ def main() -> int:
         ports = server.ping_ports  # type: ignore[attr-defined]
         assert ports["download"][0] in ports["unloaded"], ports
         assert len(set(ports["download"])) == 1, ports
+
+        server.next_get = threading.Event()  # type: ignore[attr-defined]
+        server.crossed_gaps = 0  # type: ignore[attr-defined]
+        server.mode = "cross-download-gap"  # type: ignore[attr-defined]
+        rejected = run_expected_failure(binary, url, "download", provider="netspeed")
+        assert server.crossed_gaps >= 2  # type: ignore[attr-defined]
+        assert "continuous load interval" in rejected["error"], rejected
 
         server.mode = "websocket-bad-echo"  # type: ignore[attr-defined]
         bad_echo_fallback = run_client(

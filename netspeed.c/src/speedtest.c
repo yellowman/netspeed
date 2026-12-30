@@ -23,6 +23,7 @@
 #define RECEIPT_BODY_LIMIT (64U * 1024U)
 #define MEASUREMENT_ERROR_LIMIT 4096U
 #define LOADED_PROBE_SPACING_MS 25
+#define LOAD_START_PREFERENCE_MS 5
 #define LOW_LATENCY_THRESHOLD_MS 50.0
 #define HIGH_LATENCY_THRESHOLD_MS 100.0
 #define MIN_BANDWIDTH_FOR_PARALLEL 2.0
@@ -31,6 +32,8 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t started;
     int active;
+    int wake_at;
+    int preferred;
     uint64_t gap_generation;
 } load_activity_t;
 
@@ -74,11 +77,18 @@ typedef struct {
     int count;
     load_activity_t *activity;
     window_control_t *control;
+    load_snapshot_t before;
+    load_snapshot_t after;
+    int64_t next_at;
+    bool after_gap;
     latency_sample_t samples[LOADED_PROBES_FULL];
     int sample_count;
     int error;
     char error_message[MAX_ERROR_LEN];
 } loaded_probe_task_t;
+
+static bool probe_begin(void *opaque);
+static void probe_end(void *opaque);
 
 typedef struct {
     speedtest_t *test;
@@ -186,6 +196,7 @@ static bool measure_websocket_latency(speedtest_t *test,
                                       const char *condition,
                                       int sequence,
                                       latency_sample_t *sample,
+                                      loaded_probe_task_t *load,
                                       char *fallback_reason,
                                       size_t fallback_capacity)
 {
@@ -246,11 +257,17 @@ static bool measure_websocket_latency(speedtest_t *test,
         test->websocket_latency_warmups++;
     }
 
+    if (load && !probe_begin(load)) {
+        pthread_mutex_unlock(&test->websocket_latency_mutex);
+        return false;
+    }
     int64_t started = timing_now_ms();
     double rtt_ms = 0;
     int status = websocket_ping_measure(&test->websocket_latency,
                                         (uint32_t)sequence, &rtt_ms);
     int64_t ended = timing_now_ms();
+    if (load)
+        probe_end(load);
     if (status != ERR_OK) {
         char reason[MAX_ERROR_LEN];
         snprintf(reason, sizeof(reason), "message echo failed: %s",
@@ -285,17 +302,19 @@ static bool measure_websocket_latency(speedtest_t *test,
 
 static int measure_latency_with_session(speedtest_t *test, http_session_t *session,
                                         const char *condition, int sequence,
-                                        latency_sample_t *sample)
+                                        latency_sample_t *sample, loaded_probe_task_t *load)
 {
     if (test_expired(test)) {
         return ERR_TIMEOUT;
     }
     char websocket_fallback[MAX_ERROR_LEN] = {0};
-    if (measure_websocket_latency(test, condition, sequence, sample,
+    if (measure_websocket_latency(test, condition, sequence, sample, load,
                                   websocket_fallback,
                                   sizeof(websocket_fallback))) {
         return ERR_OK;
     }
+    if (load && atomic_load(&load->control->stop))
+        return ERR_TIMEOUT;
     const measurement_selection_t *selection =
         &test->results.meta.measurement_selection;
     int attempts = selection->warm_connection_ping ? 3 : 1;
@@ -308,15 +327,13 @@ static int measure_latency_with_session(speedtest_t *test, http_session_t *sessi
             set_error(test, "latency measurement path exceeded the safe request limit");
             return error;
         }
-        int64_t started = timing_now_ms();
+        http_probe_t probe = {
+            .begin = load ? probe_begin : NULL,
+            .end = load ? probe_end : NULL,
+            .opaque = load,
+        };
         http_response_t response;
-        if (selection->latency_uses_download_endpoint) {
-            error = http_measure_download(session, path, 0, NULL, &response);
-        } else {
-            error = http_measure_empty(session, path, selection->latency_method,
-                                       &response);
-        }
-        int64_t ended = timing_now_ms();
+        error = http_measure_empty(session, path, selection->latency_method, &probe, &response);
         if (error != ERR_OK) {
             set_error(test, "latency request failed: %s", http_session_error(session));
             http_response_free(&response);
@@ -356,9 +373,9 @@ static int measure_latency_with_session(speedtest_t *test, http_session_t *sessi
         }
 
         memset(sample, 0, sizeof(*sample));
-        sample->ts = ended;
-        sample->started_at = started;
-        sample->ended_at = ended;
+        sample->ts = probe.ended_at;
+        sample->started_at = probe.started_at;
+        sample->ended_at = probe.ended_at;
         sample->rtt_ms = response.request_to_first_byte_ms;
         snprintf(sample->condition, sizeof(sample->condition), "%s", condition);
         snprintf(sample->timing_source, sizeof(sample->timing_source), "%s",
@@ -560,7 +577,7 @@ static void *latency_worker_main(void *opaque)
         return NULL;
     }
     task->error = measure_latency_with_session(task->test, session, task->condition,
-                                               task->sequence, &task->sample);
+                                               task->sequence, &task->sample, NULL);
     return NULL;
 }
 
@@ -624,7 +641,7 @@ int speedtest_latency(speedtest_t *test, const char *condition, int count)
     }
     for (int index = 0; index < initial; index++) {
         latency_sample_t sample;
-        if (measure_latency_with_session(test, session, condition, index, &sample) == ERR_OK) {
+        if (measure_latency_with_session(test, session, condition, index, &sample, NULL) == ERR_OK) {
             samples[sample_count++] = sample;
             if (test->on_progress) {
                 test->on_progress("latency", index + 1, count, sample.rtt_ms);
@@ -670,7 +687,7 @@ int speedtest_latency(speedtest_t *test, const char *condition, int count)
     } else {
         for (int sequence = initial; sequence < count && !test_expired(test); sequence++) {
             latency_sample_t sample;
-            if (measure_latency_with_session(test, session, condition, sequence, &sample) == ERR_OK) {
+            if (measure_latency_with_session(test, session, condition, sequence, &sample, NULL) == ERR_OK) {
                 samples[sample_count++] = sample;
                 if (test->on_progress) {
                     test->on_progress("latency", sample_count, count, sample.rtt_ms);
@@ -812,9 +829,10 @@ window_plan_t speedtest_window_plan(double estimated_mbps, double idle_p90_ms,
     return plan;
 }
 
-static void load_activity_init(load_activity_t *activity)
+static void load_activity_init(load_activity_t *activity, int workers)
 {
     memset(activity, 0, sizeof(*activity));
+    activity->preferred = workers < 3 ? workers : 3;
     pthread_mutex_init(&activity->mutex, NULL);
     pthread_cond_init(&activity->started, NULL);
 }
@@ -829,7 +847,7 @@ static void load_begin(void *opaque)
 {
     load_activity_t *activity = opaque;
     pthread_mutex_lock(&activity->mutex);
-    if (activity->active++ == 0) {
+    if (++activity->active == activity->wake_at) {
         pthread_cond_signal(&activity->started);
     }
     pthread_mutex_unlock(&activity->mutex);
@@ -848,27 +866,72 @@ static void load_end(void *opaque)
     pthread_mutex_unlock(&activity->mutex);
 }
 
-static load_snapshot_t load_snapshot(load_activity_t *activity)
+static void probe_end(void *opaque)
 {
+    loaded_probe_task_t *task = opaque;
+    load_activity_t *activity = task->activity;
     pthread_mutex_lock(&activity->mutex);
-    load_snapshot_t snapshot = {.active = activity->active,
-                                .gap_generation = activity->gap_generation};
+    task->after.active = activity->active;
+    task->after.gap_generation = activity->gap_generation;
     pthread_mutex_unlock(&activity->mutex);
-    return snapshot;
 }
 
-/* The window owner wakes the probe on shutdown, even if no transfer
- * ever reached the body callback. Check and wait under the same lock. */
-static bool wait_for_load(load_activity_t *activity, window_control_t *control,
-                          load_snapshot_t *snapshot)
+static struct timespec probe_deadline(int64_t delay_ms)
 {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (long)delay_ms * 1000000L;
+    until.tv_sec += until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    return until;
+}
+
+/* Caller holds the activity lock. Only signal on the requested transition.
+ * A quiet interval (wake_at == 0) can still be interrupted by shutdown. */
+static void probe_wait(loaded_probe_task_t *task, int64_t delay_ms, int wake_at)
+{
+    if (delay_ms <= 0)
+        return;
+    load_activity_t *activity = task->activity;
+    struct timespec until = probe_deadline(delay_ms);
+    activity->wake_at = wake_at;
+    while (!atomic_load(&task->control->stop) &&
+           pthread_cond_timedwait(&activity->started, &activity->mutex, &until) == 0) {
+        if (wake_at && activity->active >= wake_at)
+            break;
+    }
+    activity->wake_at = 0;
+}
+
+/* Arm the probe only once the transport is ready. After a gap, prefer a
+ * fresh start during the second half of the existing backoff. Otherwise
+ * give short parallel bodies a brief chance to overlap. No transfer waits
+ * for a probe, and a single active body always suffices at the deadline. */
+static bool probe_begin(void *opaque)
+{
+    loaded_probe_task_t *task = opaque;
+    load_activity_t *activity = task->activity;
+    window_control_t *control = task->control;
     pthread_mutex_lock(&activity->mutex);
+    int64_t delay = task->next_at - timing_monotonic_ms();
+    if (task->after_gap) {
+        probe_wait(task, delay / 2, 0);
+        probe_wait(task, task->next_at - timing_monotonic_ms(), activity->preferred);
+    } else {
+        probe_wait(task, delay, 0);
+        if (activity->preferred > 1 && activity->active < activity->preferred)
+            probe_wait(task, LOAD_START_PREFERENCE_MS, activity->preferred);
+    }
+    task->next_at = 0;
+    task->after_gap = false;
+    activity->wake_at = 1;
     while (activity->active == 0 && !atomic_load(&control->stop)) {
         pthread_cond_wait(&activity->started, &activity->mutex);
     }
-    snapshot->active = activity->active;
-    snapshot->gap_generation = activity->gap_generation;
-    bool running = !atomic_load(&control->stop);
+    activity->wake_at = 0;
+    task->before.active = activity->active;
+    task->before.gap_generation = activity->gap_generation;
+    bool running = !atomic_load(&control->stop) && timing_monotonic_ms() < control->stop_at;
     pthread_mutex_unlock(&activity->mutex);
     return running;
 }
@@ -948,31 +1011,6 @@ static void *window_worker_main(void *opaque)
     return NULL;
 }
 
-/* After a gap, prefer a fresh active interval in the second half of
- * the delay. A sustained transfer need not start again. The owner also
- * signals this condition on stop, so the wait cannot extend the window. */
-static void probe_delay(loaded_probe_task_t *task, int64_t delay_ms, bool prefer_start)
-{
-    if (delay_ms <= 0) {
-        return;
-    }
-    load_activity_t *activity = task->activity;
-    int64_t earliest = timing_monotonic_ms() + delay_ms / 2;
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_nsec += (long)delay_ms * 1000000L;
-    until.tv_sec += until.tv_nsec / 1000000000L;
-    until.tv_nsec %= 1000000000L;
-    pthread_mutex_lock(&activity->mutex);
-    while (!atomic_load(&task->control->stop) &&
-           pthread_cond_timedwait(&activity->started, &activity->mutex, &until) == 0) {
-        if (prefer_start && activity->active > 0 && timing_monotonic_ms() >= earliest) {
-            break;
-        }
-    }
-    pthread_mutex_unlock(&activity->mutex);
-}
-
 static void *loaded_probe_main(void *opaque)
 {
     loaded_probe_task_t *task = opaque;
@@ -988,25 +1026,24 @@ static void *loaded_probe_main(void *opaque)
         if (atomic_load(&task->control->stop) || task->test->aborted) {
             break;
         }
-        load_snapshot_t before;
-        if (!wait_for_load(task->activity, task->control, &before)) {
-            break;
-        }
         latency_sample_t sample;
-        int error = measure_latency_with_session(task->test, session, task->condition, attempt, &sample);
+        int error = measure_latency_with_session(task->test, session, task->condition,
+                                                 attempt, &sample, task);
         if (error != ERR_OK) {
+            if (atomic_load(&task->control->stop))
+                break;
             copy_error(task->test, task->error_message, sizeof(task->error_message));
             continue;
         }
-        load_snapshot_t after = load_snapshot(task->activity);
-        bool overlap = before.active > 0 && after.active > 0 &&
-                       before.gap_generation == after.gap_generation;
+        bool overlap = task->before.active > 0 && task->after.active > 0 &&
+                       task->before.gap_generation == task->after.gap_generation;
         if (!overlap) {
             snprintf(task->error_message, sizeof(task->error_message), "%s",
                      "probe did not remain inside a continuous load interval");
             if (attempt + 1 < max_attempts) {
-                int64_t left = task->control->stop_at - timing_monotonic_ms();
-                probe_delay(task, left / (max_attempts - attempt), true);
+                int64_t now = timing_monotonic_ms();
+                task->next_at = now + (task->control->stop_at - now) / (max_attempts - attempt);
+                task->after_gap = true;
             }
             continue;
         }
@@ -1017,7 +1054,7 @@ static void *loaded_probe_main(void *opaque)
             task->test->on_progress("loaded-latency", task->sample_count, task->count, sample.rtt_ms);
         }
         if (task->sample_count < task->count && attempt + 1 < max_attempts) {
-            probe_delay(task, LOADED_PROBE_SPACING_MS, false);
+            task->next_at = timing_monotonic_ms() + LOADED_PROBE_SPACING_MS;
         }
     }
     http_session_set_cancel(session, NULL);
@@ -1037,7 +1074,7 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
                       latency_sample_t *loaded_samples, int *loaded_count)
 {
     load_activity_t activity;
-    load_activity_init(&activity);
+    load_activity_init(&activity, plan.concurrency);
     window_control_t control;
     memset(&control, 0, sizeof(control));
     pthread_mutex_init(&control.mutex, NULL);
