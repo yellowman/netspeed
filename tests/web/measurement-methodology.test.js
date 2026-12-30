@@ -53,6 +53,21 @@ async function testBoundedWindowPlans() {
     assert.equal(download.windows, 3);
     assert.equal(download.loadedWindow, 1);
 
+    // At 8 Mbps a nominal 250 ms GET only carries 250,000 bytes.
+    // Five 100 ms echoes and four 25 ms gaps need 600,000 bytes.
+    const plan = (rtt, direction = 'download', quick = false, max = 1 << 30) =>
+        hooks.selectWindowPlan(8, max, direction, quick, rtt);
+    assert.deepEqual(plan(30), plan(0));
+    assert.deepEqual(plan(NaN), plan(0));
+    assert.equal(plan(0).chunkBytes, 4 * 65536);
+    assert.deepEqual(plan(100), { ...plan(0), chunkBytes: 10 * 65536 });
+    assert.equal(plan(900).chunkBytes, 12 * 65536);
+    assert.equal(plan(900, 'download', true).chunkBytes, 8 * 65536);
+    assert.equal(plan(900, 'download', false, 500000).chunkBytes, 500000);
+    assert.deepEqual(plan(100, 'upload'), plan(0, 'upload'));
+    assert.deepEqual(hooks.selectWindowPlan(120, 1 << 30, 'download', false, 100),
+        hooks.selectWindowPlan(120, 1 << 30, 'download'));
+
     const originalReadableStream = global.ReadableStream;
     try {
         global.ReadableStream = undefined;

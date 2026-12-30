@@ -29,6 +29,7 @@ const SpeedTest = (function() {
     const MIN_WINDOW_CHUNK_BYTES = 100 * 1000;
     const MAX_WINDOW_CHUNK_BYTES = 256 * 1024 * 1024;
     const TARGET_REQUEST_DURATION_MS = 250;
+    const LOADED_PROBE_SPACING_MS = 25;
     const WINDOW_DURATION_MS = 1500;
     const WINDOW_COUNT = 3;
     const LOADED_WINDOW_INDEX = 1;
@@ -1787,7 +1788,7 @@ const SpeedTest = (function() {
         return samples;
     }
 
-    function selectWindowPlan(estimatedMbps, maxBytes, direction = 'download', quick = false) {
+    function selectWindowPlan(estimatedMbps, maxBytes, direction = 'download', quick = false, idleP90Ms = 0) {
         if (!Number.isFinite(estimatedMbps) || estimatedMbps <= 0) estimatedMbps = 10;
 
         let concurrency = 1;
@@ -1805,7 +1806,17 @@ const SpeedTest = (function() {
         const maxBrowserLoadConcurrency = Math.max(1, MAX_BROWSER_CONCURRENCY - 1);
         concurrency = Math.min(concurrency, maxBrowserLoadConcurrency, maxLoadConcurrency);
 
-        const target = estimatedMbps * 1e6 / 8 * (TARGET_REQUEST_DURATION_MS / 1000) / concurrency;
+        const windowDurationMs = quick ? 1000 : WINDOW_DURATION_MS;
+        const loadedProbeCount = quick ? 3 : CONFIG.loadedLatencyProbes;
+        // With one flow, every new GET interrupts load. On a high-delay
+        // path a 250 ms body can drain before the browser handles the echo.
+        // Budget a probe train in one body, bounded to half a window.
+        let targetMs = TARGET_REQUEST_DURATION_MS;
+        if (direction === 'download' && concurrency === 1 && Number.isFinite(idleP90Ms)) {
+            const trainMs = loadedProbeCount * idleP90Ms + (loadedProbeCount - 1) * LOADED_PROBE_SPACING_MS;
+            targetMs = Math.max(targetMs, Math.min(trainMs, windowDurationMs / 2));
+        }
+        const target = estimatedMbps * 1e6 / 8 * (targetMs / 1000) / concurrency;
         let chunkBytes = Math.ceil(target / 65536) * 65536;
         chunkBytes = Math.max(MIN_WINDOW_CHUNK_BYTES, chunkBytes);
         const clientMaximum = direction === 'upload'
@@ -1817,10 +1828,10 @@ const SpeedTest = (function() {
         return {
             chunkBytes,
             concurrency,
-            windowDurationMs: quick ? 1000 : WINDOW_DURATION_MS,
+            windowDurationMs,
             windows: quick ? 1 : WINDOW_COUNT,
             loadedWindow: quick ? 0 : LOADED_WINDOW_INDEX,
-            loadedProbeCount: quick ? 3 : CONFIG.loadedLatencyProbes,
+            loadedProbeCount,
             direction
         };
     }
@@ -1910,7 +1921,7 @@ const SpeedTest = (function() {
                 if (callbacks.onLatencyProgress) {
                     callbacks.onLatencyProgress(condition, samples.length, count, sample);
                 }
-                if (samples.length < count && attempt + 1 < maxAttempts) await sleep(25);
+                if (samples.length < count && attempt + 1 < maxAttempts) await sleep(LOADED_PROBE_SPACING_MS);
             } catch (err) {
                 if (err?.name === 'AbortError') throw err;
                 lastError = err;
@@ -2092,7 +2103,8 @@ const SpeedTest = (function() {
     async function runDownloadTests() {
         const baseline = await runBaselineProfiles('download');
         const estimate = estimateSpeed(baseline.filter(sample => sample.profile === '1MB').map(sample => sample.mbps));
-        const plan = selectWindowPlan(estimate, serverMaxTransferBytes, 'download');
+        const idle = prepareLatency(latencyValues(results.latencySamples, 'unloaded'), 2);
+        const plan = selectWindowPlan(estimate, serverMaxTransferBytes, 'download', false, percentile(idle, 90));
         Object.assign(DOWNLOAD_PROFILES, ALL_DOWNLOAD_PROFILES, {
             window: { bytes: plan.chunkBytes, runs: plan.windows, concurrency: plan.concurrency }
         });

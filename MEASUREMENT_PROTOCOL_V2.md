@@ -161,12 +161,22 @@ headline speed when window samples exist.
 
 ### 3.2 bounded request plan
 
-The median 1 MB baseline speed selects a request chunk intended to last roughly
-250 ms per flow:
+The median 1 MB baseline speed selects a request chunk with a default
+target of 250 ms per flow.
 
 ```text
-target bytes = estimated bits/s / 8 × 0.250 s / concurrency
+target bytes = estimated bits/s / 8 × target seconds / concurrency
 ```
+
+For single-flow browser downloads, the gap between one response body and
+the next interrupts load. To give the browser time to observe the echoes
+within a body, the target in milliseconds is the larger of 250 and
+`N × unloaded p90 RTT + (N − 1) × 25`, capped at half the nominal window
+before byte rounding. N is the requested loaded probe count. The unloaded
+RTT uses the same warmup removal and filtering as the summary. With no
+usable RTT, the default applies. All windows use the same request plan.
+The window timer, worker limits, admission of verified bytes and continuous
+overlap requirements are unchanged.
 
 The denominator uses the actual worker count after reserving a latency slot
 and applying the client and server ceilings. For example, a two-slot server
