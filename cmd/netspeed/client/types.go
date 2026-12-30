@@ -96,6 +96,8 @@ func (s LatencySample) ToJSON() LatencySampleJSON {
 
 // ThroughputSample represents a single throughput measurement (internal format).
 type ThroughputSample struct {
+	windowReadBytes int64 // preview only, excluded from verified totals
+
 	Timestamp    time.Time     `json:"-"`
 	Direction    string        `json:"-"` // "download", "upload"
 	SizeBytes    int64         `json:"-"`

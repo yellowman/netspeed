@@ -1059,7 +1059,7 @@ const SpeedTest = (function() {
         };
     }
 
-    function createStreamingUploadBody(bytes, activity) {
+    function createStreamingUploadBody(bytes, activity, timing) {
         const zeroChunk = new Uint8Array(64 * 1024);
         let remaining = bytes;
         let token = null;
@@ -1081,6 +1081,7 @@ const SpeedTest = (function() {
                     const count = Math.min(remaining, zeroChunk.byteLength);
                     controller.enqueue(count === zeroChunk.byteLength ? zeroChunk : zeroChunk.subarray(0, count));
                     remaining -= count;
+                    if (remaining === 0 && timing) timing.streamQueuedMs = performance.now() - timing.start;
                     activity?.progress();
                     // Close on the next pull, after fetch has consumed the final
                     // queued chunk. The enclosing request keeps activity active
@@ -1109,7 +1110,7 @@ const SpeedTest = (function() {
         });
     }
 
-    function uploadWithXHR(url, payload, activity) {
+    function uploadWithXHR(url, payload, activity, timing) {
         return new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();
             let token = null;
@@ -1132,7 +1133,17 @@ const SpeedTest = (function() {
             xhr.upload.onloadstart = () => {
                 if (!token && activity) token = activity.begin(true);
             };
-            if (activity) xhr.upload.onprogress = () => activity.progress();
+            // Browser progress describes the sender only. Never add it to goodput.
+            xhr.upload.onprogress = event => {
+                activity?.progress();
+                if (!timing || !Number.isSafeInteger(event.loaded)) return;
+                const elapsedMs = performance.now() - timing.start;
+                if (timing.xhrProgress.length < 48) timing.xhrProgress.push({ elapsedMs, bytes: event.loaded });
+                else timing.truncated = true;
+            };
+            xhr.upload.onload = () => {
+                if (timing) timing.xhrBodySentMs = performance.now() - timing.start;
+            };
             xhr.onload = () => {
                 finishActivity();
                 try {
@@ -1305,6 +1316,8 @@ const SpeedTest = (function() {
 
         const measId = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
         const path = HTTPTransport.buildUploadPath(measurementSelection, bytes, {
+            uploadWindow: activity?.uploadWindow,
+            uploadTiming: activity?.windowStart !== undefined ? 1 : undefined,
             measId,
             profile,
             run: runIndex,
@@ -1312,7 +1325,8 @@ const SpeedTest = (function() {
         });
         const url = apiURL(path);
 
-        const descriptor = streaming ? bodySource(activity) : null;
+        const timing = activity?.windowStart !== undefined ? { start: performance.now() } : null;
+        const descriptor = streaming ? bodySource(activity, timing) : null;
         const body = descriptor?.body || bodySource || new Uint8Array(bytes);
         const expectedFraming = descriptor ? 'chunked' : 'fixed';
         let token = null;
@@ -1320,7 +1334,8 @@ const SpeedTest = (function() {
         try {
             let response;
             if (!descriptor && activity && typeof XMLHttpRequest !== 'undefined' && xhrCanHonorCredentials(url)) {
-                response = await uploadWithXHR(url, body, activity);
+                if (timing) timing.xhrProgress = [];
+                response = await uploadWithXHR(url, body, activity, timing);
             } else {
                 if (activity && !descriptor) token = activity.begin(false);
                 const options = {
@@ -1368,9 +1383,15 @@ const SpeedTest = (function() {
                 throw new Error(`Upload duration header ${responseEvidence.durationNs} does not match receipt ${receipt.serverDurationNs}`);
             }
 
+            if (timing) {
+                timing.durationMs = performance.now() - timing.start;
+                timing.windowOffsetMs = timing.start - activity.windowStart;
+                delete timing.start;
+            }
             return {
                 ts: Date.now(),
                 direction: 'upload',
+                ...(timing && { clientTiming: timing }),
                 sizeBytes: receipt.acceptedBytes,
                 durationMs,
                 mbps: (receipt.acceptedBytes * 8) / (durationMs / 1000) / 1e6,
@@ -2015,20 +2036,33 @@ const SpeedTest = (function() {
         return ms >= 1000 ? total * 0.008 / ms : null;
     }
 
+    // Each receipt snapshots all readers in this window. Concurrent responses
+    // may arrive out of order. Do not add snapshots together or credit a
+    // request a second time when its own receipt finally arrives.
+    function uploadPreviewBytes(previous, verified, snapshot, plan) {
+        if (plan.concurrency === 1) return verified;
+        const ceiling = verified + (plan.concurrency - 1) * plan.chunkBytes;
+        if (!Number.isSafeInteger(snapshot) || snapshot < plan.chunkBytes || snapshot > ceiling) return null;
+        return Math.max(previous, verified, snapshot);
+    }
+
     // Previews never enter the measurement ledger. Schedule a paint only
     // when bytes arrive, and coalesce the work from all concurrent flows.
     function windowPreview(direction, plan, index, start, render, previous) {
         let bytes = 0;
         let frame = null;
         let last = start;
+        let received = start;
         return {
             add(count) {
                 bytes += count;
+                if (direction === 'upload') received = performance.now();
                 if (frame !== null || performance.now() - last < 80) return;
                 frame = requestAnimationFrame(() => {
                     frame = null;
                     last = performance.now();
-                    const elapsed = last - start;
+                    // A delayed paint cannot extend a receiver snapshot.
+                    const elapsed = (direction === 'upload' ? received : last) - start;
                     const fraction = Math.min(1, elapsed / plan.windowDurationMs);
                     render(direction, liveMbps(previous, elapsed, bytes), index + fraction, plan.windows);
                 });
@@ -2050,9 +2084,15 @@ const SpeedTest = (function() {
         const profile = `window-${windowIndex + 1}`;
 
         let uploadBodySource = null;
+        let previewBytes = 0;
         if (direction === 'upload') {
+            // getRandomValues is available on HTTP as well as HTTPS.
+            if (globalThis.crypto?.getRandomValues) {
+                const id = globalThis.crypto.getRandomValues(new Uint8Array(16));
+                activity.uploadWindow = Array.from(id, b => b.toString(16).padStart(2, '0')).join('');
+            }
             uploadBodySource = supportsStreamingRequestBodies()
-                ? activityForRequest => createStreamingUploadBody(plan.chunkBytes, activityForRequest)
+                ? (activityForRequest, timing) => createStreamingUploadBody(plan.chunkBytes, activityForRequest, timing)
                 : fixedUploadBody(plan.chunkBytes);
         }
 
@@ -2068,8 +2108,16 @@ const SpeedTest = (function() {
                         ? await runDownload(plan.chunkBytes, profile, runIndex, direction, activity)
                         : await runUpload(plan.chunkBytes, profile, runIndex, direction, activity, uploadBodySource);
                     bytesTransferred += sample.sizeBytes;
-                    // Count upload receipts, never bytes just queued by fetch.
-                    if (direction === 'upload') activity.noteBytes?.(sample.sizeBytes);
+                    if (direction === 'upload') {
+                        activity.progress();
+                        // Older servers and failed requests have no reliable
+                        // partial count. Keep the last complete window instead.
+                        const next = uploadPreviewBytes(previewBytes, bytesTransferred, sample.receipt.windowReadBytes, plan);
+                        if (!lastError && next !== null && next > previewBytes) {
+                            preview?.add(next - previewBytes);
+                            previewBytes = next;
+                        }
+                    }
                     transfers.push({ ...sample, workerIndex });
                     requestCount++;
                 } catch (err) {
@@ -2083,6 +2131,7 @@ const SpeedTest = (function() {
 
         if (withLoadedLatency) await warmLatencyConnection(direction);
         const windowStart = performance.now();
+        activity.windowStart = windowStart;
         const deadline = windowStart + plan.windowDurationMs;
         const preview = callbacks.onWindowProgress && typeof requestAnimationFrame === 'function'
             ? windowPreview(direction, plan, windowIndex, windowStart, callbacks.onWindowProgress, previous)
@@ -3660,6 +3709,7 @@ const SpeedTest = (function() {
             createLoadActivity,
             liveMbps,
             windowPreview,
+            uploadPreviewBytes,
             createStreamingUploadBody,
             runLoadedLatencyProbes,
             runThroughputWindow,

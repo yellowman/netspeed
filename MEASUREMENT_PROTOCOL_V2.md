@@ -150,6 +150,62 @@ generators. A browser
 with request-stream support emits 64 KiB chunks. Other browsers reuse one payload
 no larger than 8 MiB and use XHR upload events to track the outbound interval.
 
+### Upload diagnostics
+
+Two optional query parameters extend version 1 receipts. Legacy clients can
+ignore both fields and servers can omit them.
+
+- `uploadWindow` is a random 128-bit value in 32 hexadecimal digits, fresh
+  for each window. The daemon groups simultaneous reads by resolved client
+  address and window ID. Each receipt's `windowReadBytes` is a cumulative
+  snapshot, including partial bodies. It updates only on receipt delivery.
+  Keep the highest valid count and never add snapshots together. The count
+  cannot exceed the verified bytes plus one outstanding body per remaining
+  worker. A failed upload suppresses further previews. Only `acceptedBytes`
+  from each successfully verified receipt enters the measured total.
+- `uploadTiming=1` requests `receiver` diagnostics. The browser requests them
+  for sustained uploads. They describe the server's reads of the HTTP body.
+  Server times are monotonic microseconds relative to the start of that
+  request's body read. `windowOffsetUs` is the start offset from the first
+  handler joining the window. `firstByteUs` and `lastByteUs` describe the
+  first and last nonempty reads. `progress` contains cumulative bytes at
+  read completions spaced by at least 50 ms, capped at 48 entries.
+  `truncated` marks a full trace with further checkpoints omitted.
+
+The daemon retains at most 4096 window counters and expires them after
+10 to 20 seconds idle. Route all workers to the same daemon for a complete
+preview. Missing diagnostics do not invalidate a verified receipt.
+
+For the longest gap between nonempty reads (including the wait for the first
+one), `gapStartUs` and `gapAfterBytes` locate the pause. `gapInReadUs` is the
+time inside the final read of that gap. The remainder of `maxGapUs` includes
+time between read calls. A long request with small gaps may have been
+receiving data continuously at a low rate.
+
+The browser stores `clientTiming` in milliseconds. `windowOffsetMs` is
+relative to worker release. `durationMs` covers the request through receipt
+verification. `xhrProgress` and `xhrBodySentMs` describe browser upload
+events. For a streaming request, `streamQueuedMs` marks the last enqueue.
+These events can be buffered or delayed, and never establish delivery.
+The browser and daemon clocks have independent origins.
+
+`receiver.tcp` describes the daemon's socket. Linux and native cgo builds
+on OpenBSD and FreeBSD read TCP_INFO. Other builds and inaccessible sockets
+report `available: false`. `start` and `end` record RTT, RTT variation,
+retransmission timeout, receive space, and queued bytes when available.
+`atGapEnd` samples the socket immediately after the longest gap of at least
+50 ms. A large queue then indicates unread socket data. An empty queue alone
+cannot distinguish a sender pause from a network delay.
+
+The `delta` counters span the read interval. `outOfOrderPackets` concerns
+incoming traffic. `serverRetransmits` counts the daemon's outbound
+retransmissions. The browser's TCP retransmit counter is unavailable.
+Linux also reports received bytes and incoming data segments. Counter
+availability depends on kernel version and privileges. Socket counters
+can include other HTTP/2 streams and exclude bytes already buffered at
+request start. Behind a reverse proxy they describe the proxy connection.
+Use the receipt for application bytes.
+
 ## 3. throughput methodology
 
 ### 3.1 baseline probes
@@ -214,7 +270,7 @@ The native clients keep separate HTTP connections for pings and transfers.
 A worker can reuse its connection across windows. Only the probe stream can
 claim its warm connection while the transfer workers are running.
 
-The browser coalesces live download byte counts and verified upload receipts
+The browser coalesces live download byte counts and receiver snapshots
 into display updates. The displayed rate during a window is provisional. Only
 completed, verified transfers enter the window result and the final summary.
 

@@ -56,7 +56,9 @@ process exits with a nonzero status.
 
 In text mode a terminal on stderr shows a rotating ASCII spinner and the
 current stage. After one second of sustained transfer it shows the rate
-over up to two seconds of active windows. Loaded RTT probes leave that
+over up to two seconds of active windows. For parallel NetSpeed uploads
+the preview uses the daemon's cumulative read count across workers. Older
+daemons provide a rate only at window completion. Loaded RTT probes leave that
 rate visible. Short tests such as the 900 ms Cloudflare quick window can
 finish before the first preview. The report always retains the measured
 rates. Use `--no-spinner` to disable the spinner while keeping live rows.

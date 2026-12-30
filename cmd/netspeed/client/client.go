@@ -4,6 +4,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -678,6 +679,7 @@ func (c *Client) selectWindowPlan(estimatedMbps float64) windowPlan {
 // is accepted only if active remained nonzero and the generation did not
 // change from probe start through probe end.
 type loadActivity struct {
+	uploadWindow  string        // immutable after workers start
 	started       chan struct{} // lazily allocated only while a probe needs a wakeup
 	mu            sync.Mutex
 	active        int
@@ -914,27 +916,43 @@ func (c *Client) runSustainedWindows(ctx context.Context, direction string, plan
 }
 
 type windowAggregate struct {
-	started    time.Time
-	lastUpdate time.Duration
-	preview    func(time.Duration, int64)
-	mu         sync.Mutex
-	bytes      int64
-	requests   int
-	lastErr    error
+	concurrentUploads int
+	previewBytes      int64
+	started           time.Time
+	lastUpdate        time.Duration
+	preview           func(time.Duration, int64)
+	mu                sync.Mutex
+	bytes             int64
+	requests          int
+	lastErr           error
 }
 
-func (aggregate *windowAggregate) success(sample ThroughputSample) {
+func (aggregate *windowAggregate) success(sample ThroughputSample, received time.Time) {
 	aggregate.mu.Lock()
+	defer aggregate.mu.Unlock()
 	aggregate.bytes += sample.SizeBytes
 	aggregate.requests++
 	if aggregate.preview != nil {
-		elapsed := measurementclock.Now().Sub(aggregate.started)
+		n := aggregate.bytes
+		if aggregate.concurrentUploads > 1 {
+			// A receipt includes bytes still in flight on the other
+			// requests. Delayed receipts cannot rewind the counter.
+			ceiling := n + int64(aggregate.concurrentUploads-1)*sample.SizeBytes
+			if aggregate.lastErr != nil || sample.windowReadBytes < sample.SizeBytes || sample.windowReadBytes > ceiling {
+				return
+			}
+			n = max(n, sample.windowReadBytes)
+			if n <= aggregate.previewBytes {
+				return
+			}
+			aggregate.previewBytes = n
+		}
+		elapsed := received.Sub(aggregate.started)
 		if elapsed-aggregate.lastUpdate >= 100*time.Millisecond {
 			aggregate.lastUpdate = elapsed
-			aggregate.preview(elapsed, aggregate.bytes)
+			aggregate.preview(elapsed, n)
 		}
 	}
-	aggregate.mu.Unlock()
 }
 
 func (aggregate *windowAggregate) failure(err error) {
@@ -961,8 +979,13 @@ func (c *Client) runThroughputWindow(
 	aggregate := &windowAggregate{}
 	profileName := fmt.Sprintf("window-%d", windowIndex+1)
 	if c.cfg.liveWindows {
-		// Count only complete, verified bodies. Reserve the end of the
-		// window for the actual sample, including drain time.
+		if direction == "upload" && plan.Concurrency > 1 {
+			var id [16]byte
+			rand.Read(id[:])
+			activity.uploadWindow = fmt.Sprintf("%x", id)
+			aggregate.concurrentUploads = plan.Concurrency
+		}
+		// Reserve the end of the window for the verified sample including drain.
 		width := max(1, int(plan.WindowDuration.Milliseconds()))
 		aggregate.preview = func(elapsed time.Duration, n int64) {
 			current := windowIndex*width + min(int(elapsed.Milliseconds()), width-1)
@@ -1004,7 +1027,7 @@ func (c *Client) runThroughputWindow(
 					}
 					continue
 				}
-				aggregate.success(sample)
+				aggregate.success(sample, measurementclock.Now())
 			}
 		}(workerIndex)
 	}
@@ -1382,11 +1405,15 @@ func (c *Client) measureUploadTracked(
 	}
 
 	measID := fmt.Sprintf("%d-upload-%d", time.Now().UnixNano(), run)
-	requestURL := c.uploadMeasurementURL(numBytes, url.Values{
+	labels := url.Values{
 		"measId":  {measID},
 		"profile": {profileName},
 		"run":     {fmt.Sprintf("%d", run)},
-	})
+	}
+	if activity != nil && activity.uploadWindow != "" {
+		labels.Set("uploadWindow", activity.uploadWindow)
+	}
+	requestURL := c.uploadMeasurementURL(numBytes, labels)
 	body := newTimedRequestBodyWithActivity(numBytes, activity)
 	defer body.finishActivity()
 	timing := timingInfo{}
@@ -1445,7 +1472,8 @@ func (c *Client) measureUploadTracked(
 
 	return ThroughputSample{
 		Timestamp: time.Now(), Direction: "upload", SizeBytes: receipt.AcceptedBytes,
-		Duration: duration, Mbps: float64(receipt.AcceptedBytes*8) / duration.Seconds() / 1e6,
+		windowReadBytes: receipt.WindowReadBytes,
+		Duration:        duration, Mbps: float64(receipt.AcceptedBytes*8) / duration.Seconds() / 1e6,
 		Profile: profileName, RunIndex: run, TimingSource: timingSource,
 	}, nil
 }

@@ -228,6 +228,25 @@ test('progress rail preserves unavailable packet-path outcome after completion',
     expect(outcomes['packet-loss'].outcome).toBe('unavailable');
     expect(outcomes.complete.outcome).toBe('succeeded');
     const raw = await page.evaluate(() => JSON.parse(document.querySelector('#rawEvidence').textContent));
+    const uploads = raw.throughputSamples.filter(s => s.direction === 'upload' && s.sampleKind === 'window');
+    expect(uploads).toHaveLength(3);
+    for (const window of uploads) {
+        const receipts = window.transfers.map(t => t.receipt);
+        expect(receipts.reduce((n, r) => n + r.acceptedBytes, 0)).toBe(window.sizeBytes);
+        expect(Math.max(...receipts.map(r => r.windowReadBytes))).toBe(window.sizeBytes);
+        for (const { clientTiming, receipt } of window.transfers) {
+            expect(clientTiming.windowOffsetMs).toBeGreaterThanOrEqual(0);
+            expect(clientTiming.durationMs).toBeGreaterThan(0);
+            expect(clientTiming.xhrBodySentMs).toBeLessThanOrEqual(clientTiming.durationMs);
+            expect(receipt.receiver.reads).toBeGreaterThan(0);
+            expect(receipt.receiver.lastByteUs).toBeLessThanOrEqual(receipt.serverDurationNs / 1000);
+            expect(receipt.receiver.maxGapUs).toBeGreaterThanOrEqual(receipt.receiver.gapInReadUs);
+            if (process.platform === 'linux') {
+                expect(receipt.receiver.tcp.available).toBe(true);
+                expect(receipt.receiver.tcp.delta.outOfOrderPackets).toBeGreaterThanOrEqual(0);
+            }
+        }
+    }
     expect(raw.measurementEvents.some(event => event.type === 'window')).toBe(true);
     expect(raw.measurementEvents.some(event => event.type === 'latency')).toBe(true);
     expect(raw.measurementEvents.every(event => event.source === 'client-progress-callback' && Number.isFinite(event.observedAt))).toBe(true);

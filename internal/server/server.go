@@ -25,10 +25,11 @@ import (
 
 // Server is the main netspeedd HTTP server.
 type Server struct {
-	transferLog transferLog
-	cfg         *config.Config
-	httpServer  *http.Server
-	tlsConfig   *tls.Config
+	uploadWindows uploadWindows
+	transferLog   transferLog
+	cfg           *config.Config
+	httpServer    *http.Server
+	tlsConfig     *tls.Config
 
 	metaProvider  meta.Provider
 	geoipCloser   io.Closer
@@ -151,6 +152,7 @@ func New(cfg *config.Config) (*Server, error) {
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.ListenAddr,
+		ConnContext:       withUploadConn,
 		Handler:           handler,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       0,

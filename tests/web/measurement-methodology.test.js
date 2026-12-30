@@ -264,6 +264,22 @@ function testLiveThroughput() {
     closeEnough(hooks.liveMbps([first, second], 2500, 125_000_000), 400);
 }
 
+function testReceiverAccounting() {
+    const chunk = 7405568;
+    const count = (prior, completed, snapshot) => hooks.uploadPreviewBytes(
+        prior, completed * chunk, snapshot, { concurrency: 4, chunkBytes: chunk });
+    // One receipt can cover four bodies. Three later receipts must not
+    // increase the preview again or rewind it even when reordered.
+    const seen = 4 * chunk - 65536;
+    assert.equal(count(0, 1, seen), seen);
+    assert.equal(count(seen, 2, 3 * chunk), seen);
+    assert.equal(count(seen, 3, 4 * chunk), 4 * chunk);
+    assert.equal(count(4 * chunk, 4, seen), 4 * chunk);
+    for (const bad of [undefined, null, -1, NaN, chunk + 0.1, 4 * chunk + 1]) {
+        assert.equal(count(0, 1, bad), null);
+    }
+}
+
 function testWindowPreviewCoalescesAndCancels() {
     const frames = new Map();
     const rendered = [];
@@ -294,6 +310,19 @@ function testWindowPreviewCoalescesAndCancels() {
         assert.equal(frames.size, 1);
         next.close();
         assert.equal(frames.size, 0);
+
+        const clock = global.performance;
+        try {
+            let now = 1000;
+            global.performance = { now: () => now };
+            const upload = hooks.windowPreview('upload', plan, 0, 0,
+                (direction, rate) => closeEnough(rate, 800), []);
+            upload.add(100000000);
+            now += 250; // holding the frame must not turn 800 into 640
+            frames.get(1)();
+        } finally {
+            global.performance = clock;
+        }
     } finally {
         global.requestAnimationFrame = schedule;
         global.cancelAnimationFrame = cancel;
@@ -548,6 +577,7 @@ async function main() {
     await testTwoValidProbesAndAGapCannotPass();
     await testWindowRepeatsOnlyBoundedRequests();
     testLiveThroughput();
+    testReceiverAccounting();
     testWindowPreviewCoalescesAndCancels();
     await testFixedUploadBodyIsShared();
     await testPacketReportConsistencyAndDirectionalConfidence();

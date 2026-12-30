@@ -3,6 +3,9 @@
 
 #include "output.h"
 
+int64_t ns_upload_preview_bytes(int64_t previous, int64_t verified,
+                                const throughput_sample_t *sample, int workers);
+
 /* Previous windows belong to the current direction, oldest first. */
 double ns_live_mbps(const throughput_sample_t *previous, int count,
                     double elapsed_ms, uint64_t bytes);

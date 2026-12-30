@@ -20,4 +20,6 @@ type UploadReceipt struct {
 	OK               bool  `json:"ok"`
 	AcceptedBytes    int64 `json:"acceptedBytes"`
 	ServerDurationNS int64 `json:"serverDurationNs"`
+	// WindowReadBytes includes partial bodies and is for live previews only.
+	WindowReadBytes int64 `json:"windowReadBytes,omitempty"`
 }

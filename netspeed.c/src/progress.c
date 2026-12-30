@@ -26,6 +26,18 @@ static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static reading_t latest, spinner;
 static bool active, spin, lines, pending, paused, idle, stopping;
 
+/* A newer receipt can already include bytes from older pending replies. */
+int64_t ns_upload_preview_bytes(int64_t previous, int64_t verified,
+                                const throughput_sample_t *sample, int workers)
+{
+    int64_t snapshot = sample->window_read_bytes;
+    if (snapshot < sample->size_bytes ||
+        snapshot - verified > (workers - 1) * sample->size_bytes)
+        return previous;
+    int64_t total = snapshot > verified ? snapshot : verified;
+    return total > previous ? total : previous;
+}
+
 /* Each preview already contains the entire current window. Fill up to
  * two seconds with completed windows, prorating the oldest by duration.
  * A zero keeps the progress count visible while the first second fills. */

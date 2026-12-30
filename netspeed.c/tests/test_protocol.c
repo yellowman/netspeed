@@ -32,6 +32,18 @@ static void test_live_throughput(void)
         {.size_bytes = 150000000, .duration_ms = 1500}, /* 800 Mbps */
         {.size_bytes = 80000000, .duration_ms = 1600},  /* 400 Mbps */
     };
+    throughput_sample_t receipt = {.size_bytes = 1000, .window_read_bytes = 3800};
+    CHECK(ns_upload_preview_bytes(0, 1000, &receipt, 4) == 3800, "include partial uploads");
+    receipt.window_read_bytes = 2700;
+    CHECK(ns_upload_preview_bytes(3800, 2000, &receipt, 4) == 3800, "ignore reordered receipt");
+    receipt.window_read_bytes = 4000;
+    CHECK(ns_upload_preview_bytes(3800, 3000, &receipt, 4) == 4000, "count each byte once");
+    CHECK(ns_upload_preview_bytes(4000, 4000, &receipt, 4) == 4000, "no double credit");
+    receipt.window_read_bytes = 5000;
+    CHECK(ns_upload_preview_bytes(0, 1000, &receipt, 4) == 0, "reject impossible counter");
+    receipt.window_read_bytes = 0;
+    CHECK(ns_upload_preview_bytes(0, 1000, &receipt, 4) == 0, "wait on legacy server");
+
     CHECK(ns_live_mbps(NULL, 0, 999, 100000000) == 0, "hold first second");
     CHECK(close_enough(ns_live_mbps(NULL, 0, 1000, 100000000), 800, 1e-6),
           "first full second");

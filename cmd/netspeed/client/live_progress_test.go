@@ -40,7 +40,7 @@ func TestWindowPreviewCountsOnlyVerifiedCompletions(t *testing.T) {
 				a.failure(context.Canceled)
 				continue
 			}
-			a.success(ThroughputSample{SizeBytes: 1000})
+			a.success(ThroughputSample{SizeBytes: 1000}, time.Now())
 		}
 		if len(readings) != 2 || readings[0] != 99000 || readings[1] != 199000 {
 			t.Fatalf("readings %v", readings)
@@ -74,4 +74,21 @@ func TestLiveThroughput(t *testing.T) {
 			t.Errorf("after %d windows at %dms: got %f Mbps, want %f", tc.count, tc.ms, got, tc.want)
 		}
 	}
+}
+
+func TestUploadPreviewUsesReceiverCounterOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var readings []int64
+		a := windowAggregate{started: time.Now(), concurrentUploads: 4, preview: func(_ time.Duration, n int64) { readings = append(readings, n) }}
+		for _, snapshot := range []int64{3800, 2700, 4000, 4000, 0, 100000} {
+			time.Sleep(110 * time.Millisecond)
+			a.success(ThroughputSample{SizeBytes: 1000, windowReadBytes: snapshot}, time.Now())
+		}
+		if len(readings) != 2 || readings[0] != 3800 || readings[1] != 4000 {
+			t.Fatalf("preview %v", readings)
+		}
+		if n, requests, _ := a.snapshot(); n != 6000 || requests != 6 {
+			t.Fatal(n, requests)
+		}
+	})
 }

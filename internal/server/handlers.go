@@ -290,9 +290,31 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 		bodyReader = &quotaChargingReader{reader: r.Body, quota: s.bandwidthQuota, key: clientIP}
 	}
 
-	readStart := measurementclock.Now()
+	window := s.uploadWindows.join(clientIP, query.Get("uploadWindow"))
+	verified := false
+	if window != nil {
+		defer func() { s.uploadWindows.leave(window, verified) }()
+	}
+	var timing *receiverTiming
+	var tcpStart *tcpSample
+	if query.Get("uploadTiming") == "1" {
+		timing = &receiverTiming{}
+		tcpStart = sampleTCP(r)
+	}
+	reader := &uploadReader{request: r, body: bodyReader, window: window, timing: timing}
+	if window != nil || timing != nil {
+		bodyReader = reader
+	}
+	reader.start = measurementclock.Now()
 	n, err := protocol.ReadUpload(bodyReader, r.ContentLength, s.cfg.MaxBytes)
-	readDuration := measurementclock.Since(readStart)
+	readDuration := measurementclock.Since(reader.start)
+	if timing != nil {
+		timing.finish(r, tcpStart)
+		if window != nil {
+			offset := reader.start.Sub(window.start).Microseconds()
+			timing.WindowOffsetUs = &offset
+		}
+	}
 	if readDuration <= 0 {
 		readDuration = time.Nanosecond
 	}
@@ -335,7 +357,13 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 		ServerDurationNS: readDuration.Nanoseconds(),
 	}
 
-	data, err := json.Marshal(receipt)
+	if window != nil && !window.invalid.Load() {
+		receipt.WindowReadBytes = window.read.Load()
+	}
+	data, err := json.Marshal(struct {
+		protocol.UploadReceipt
+		Receiver *receiverTiming `json:"receiver,omitempty"`
+	}{receipt, timing})
 	if err != nil {
 		s.metrics.internalFailures.Add(1)
 		http.Error(w, "cannot encode upload receipt", http.StatusInternalServerError)
@@ -352,6 +380,7 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 		err = measurementhttp.Flush(w)
 	}
 	release()
+	verified = err == nil
 	if err != nil {
 		s.metrics.internalFailures.Add(1)
 		log.Printf("Upload receipt write error: client=%s measId=%s error=%v", clientIP, measID, err)

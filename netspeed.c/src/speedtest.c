@@ -58,6 +58,8 @@ typedef struct {
     int requests;
     int64_t started_ms;
     int64_t last_update_ms;
+    char upload_window[33];
+    int64_t preview_bytes;
     const throughput_sample_t *previous;
     char last_error[MAX_ERROR_LEN];
 } window_aggregate_t;
@@ -472,7 +474,7 @@ static int measure_download_with_session(speedtest_t *test, http_session_t *sess
 }
 
 static int parse_upload_receipt(const char *body, int64_t expected_bytes,
-                                int64_t *accepted_bytes, int64_t *duration_ns)
+                                int64_t *accepted_bytes, int64_t *duration_ns, int64_t *window_bytes)
 {
     json_value_t *root = json_parse(body ? body : "");
     if (!root) {
@@ -481,6 +483,9 @@ static int parse_upload_receipt(const char *body, int64_t expected_bytes,
     bool ok = json_get_bool(root, "ok", false);
     double accepted = json_get_number(root, "acceptedBytes", -1);
     double duration = json_get_number(root, "serverDurationNs", -1);
+    double snapshot = json_get_number(root, "windowReadBytes", 0);
+    if (snapshot > 0 && snapshot <= 9007199254740991.0 && floor(snapshot) == snapshot)
+        *window_bytes = (int64_t)snapshot;
     json_free(root);
     if (!ok || accepted < 0 || duration < 0 || (int64_t)accepted != expected_bytes) {
         return -1;
@@ -492,7 +497,7 @@ static int parse_upload_receipt(const char *body, int64_t expected_bytes,
 
 static int measure_upload_with_session(speedtest_t *test, http_session_t *session,
                                        const char *profile, int64_t bytes, int run,
-                                       const http_activity_t *activity,
+                                       const http_activity_t *activity, const char *window,
                                        throughput_sample_t *sample)
 {
     if (bytes < 0 || bytes > test->results.meta.max_transfer_bytes) {
@@ -504,6 +509,13 @@ static int measure_upload_with_session(speedtest_t *test, http_session_t *sessio
     int path_error = measurement_build_upload_path(
         session, &test->results.meta.measurement_selection, bytes, profile, run,
         path, sizeof(path));
+    if (path_error == ERR_OK && window && window[0]) {
+        size_t used = strlen(path);
+        int n = snprintf(path + used, sizeof(path) - used, "%cuploadWindow=%s",
+                         strchr(path, '?') ? '&' : '?', window);
+        if (n < 0 || (size_t)n >= sizeof(path) - used)
+            path_error = ERR_ARGS;
+    }
     if (path_error != ERR_OK) {
         set_error(test, "upload measurement path exceeded the safe request limit");
         return path_error;
@@ -531,7 +543,8 @@ static int measure_upload_with_session(speedtest_t *test, http_session_t *sessio
     }
     int64_t accepted = 0;
     int64_t duration_ns = 0;
-    if (error == ERR_OK && parse_upload_receipt(response.body, bytes, &accepted, &duration_ns) != 0) {
+    int64_t window_bytes = 0;
+    if (error == ERR_OK && parse_upload_receipt(response.body, bytes, &accepted, &duration_ns, &window_bytes) != 0) {
         set_error(test, "upload receipt did not verify the exact %" PRId64 "-byte body", bytes);
         error = ERR_PROTOCOL;
     }
@@ -550,6 +563,7 @@ static int measure_upload_with_session(speedtest_t *test, http_session_t *sessio
         sample->ts = timing_now_ms();
         snprintf(sample->direction, sizeof(sample->direction), "%s", "upload");
         sample->size_bytes = accepted;
+        sample->window_read_bytes = window_bytes;
         sample->duration_ms = duration_ms;
         sample->mbps = bytes_to_mbps(accepted, duration_ms);
         snprintf(sample->profile, sizeof(sample->profile), "%s", profile);
@@ -740,7 +754,7 @@ static int run_baseline(speedtest_t *test, const char *direction)
             throughput_sample_t sample;
             int error = strcmp(direction, "download") == 0
                             ? measure_download_with_session(test, session, names[profile], sizes[profile], run, NULL, &sample)
-                            : measure_upload_with_session(test, session, names[profile], sizes[profile], run, NULL, &sample);
+                            : measure_upload_with_session(test, session, names[profile], sizes[profile], run, NULL, NULL, &sample);
             if (error != ERR_OK) {
                 continue;
             }
@@ -947,22 +961,32 @@ static bool probe_begin(void *opaque)
     return running;
 }
 
-static void aggregate_success(window_worker_t *worker, int64_t bytes)
+static void aggregate_success(window_worker_t *worker, const throughput_sample_t *sample)
 {
     window_aggregate_t *aggregate = worker->aggregate;
     pthread_mutex_lock(&aggregate->mutex);
-    aggregate->bytes += bytes;
+    aggregate->bytes += sample->size_bytes;
     aggregate->requests++;
     if (worker->test->live_windows) {
+        int64_t displayed = aggregate->bytes;
+        if (worker->plan.concurrency > 1 && strcmp(worker->direction, "upload") == 0) {
+            displayed = ns_upload_preview_bytes(aggregate->preview_bytes, aggregate->bytes,
+                                                sample, worker->plan.concurrency);
+            if (aggregate->last_error[0] || displayed <= aggregate->preview_bytes) {
+                pthread_mutex_unlock(&aggregate->mutex);
+                return;
+            }
+            aggregate->preview_bytes = displayed;
+        }
         int64_t elapsed = timing_monotonic_ms() - aggregate->started_ms;
         if (elapsed - aggregate->last_update_ms >= 100) {
             aggregate->last_update_ms = elapsed;
             int width = worker->plan.window_duration_ms;
             int current = worker->window_index * width +
                           (elapsed < width ? (int)elapsed : width - 1);
-            /* Queue only verified transfers. The final sample includes drain. */
+            /* Partial receiver counts never enter the verified sample. */
             double rate = ns_live_mbps(aggregate->previous, worker->window_index,
-                                       elapsed, aggregate->bytes);
+                                       elapsed, displayed);
             worker->test->on_progress(worker->direction, current,
                                       worker->plan.windows * width, rate);
         }
@@ -1008,9 +1032,9 @@ static void *window_worker_main(void *opaque)
                                                         &activity, &sample)
                         : measure_upload_with_session(worker->test, session, profile,
                                                       worker->plan.chunk_bytes, run,
-                                                      &activity, &sample);
+                                                      &activity, worker->aggregate->upload_window, &sample);
         if (error == ERR_OK) {
-            aggregate_success(worker, sample.size_bytes);
+            aggregate_success(worker, &sample);
         } else {
             char worker_error[MAX_ERROR_LEN] = {0};
             copy_error(worker->test, worker_error, sizeof(worker_error));
@@ -1095,6 +1119,17 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
     window_aggregate_t aggregate;
     memset(&aggregate, 0, sizeof(aggregate));
     aggregate.previous = previous;
+    if (test->live_windows && plan.concurrency > 1 && strcmp(direction, "upload") == 0) {
+        unsigned char id[16];
+        FILE *random = fopen("/dev/urandom", "rb");
+        if (random) {
+            if (fread(id, 1, sizeof(id), random) == sizeof(id)) {
+                for (size_t i = 0; i < sizeof(id); i++)
+                    snprintf(aggregate.upload_window + 2 * i, 3, "%02x", (unsigned)id[i]);
+            }
+            fclose(random);
+        }
+    }
     pthread_mutex_init(&aggregate.mutex, NULL);
 
     pthread_t workers[MAX_WINDOW_WORKERS];

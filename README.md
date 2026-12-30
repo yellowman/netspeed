@@ -753,11 +753,20 @@ two seconds when available. It weights the oldest window by the fraction
 used. Download and upload have separate histories. Calibration, pauses and
 time between windows do not enter the preview.
 
-The native clients count completed, verified transfers and update at most
-ten times per second during a window. Slow terminals can skip intermediate
-updates without blocking the network workers. The final speed still uses
-the 90th percentile of the verified NetSpeed windows, including drain time.
-The charts, detailed report and JSON retain the individual measurements.
+During parallel NetSpeed uploads, each receipt includes the cumulative bytes
+read by the daemon across all workers in this window. The live rate includes
+partial uploads once, even if their receipts arrive out of order. With an
+older daemon the clients wait for a complete window before reporting parallel
+upload speed. Terminals update at most ten times per second. Only fully
+verified transfers count toward the window totals and final p90 speed.
+
+To investigate an upload stall, export the browser JSON. Under
+`throughputSamples`, find the upload window and its `transfers`. Compare
+`clientTiming` with `receipt.receiver` for each worker. Look at `maxGapUs`,
+`gapAfterBytes`, `gapInReadUs` and, for a gap of at least 50 ms,
+`tcp.atGapEnd.receiveQueueBytes` when available. The
+[upload diagnostics](MEASUREMENT_PROTOCOL_V2.md#upload-diagnostics)
+describe the clocks and the limits of the socket counters.
 
 With `-log` enabled, on successful downloads, uploads and HTTP probes, `netspeedd` appends the measurement details to the access record. One writer handles up to 256 queued records (1 MB total). Overflow and oversized records use synchronous logging. Error logging is unchanged.
 

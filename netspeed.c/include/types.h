@@ -96,6 +96,7 @@ typedef struct {
     int64_t ts;
     char direction[16];
     int64_t size_bytes;
+    int64_t window_read_bytes; /* Upload preview only. */
     double duration_ms;
     double mbps;
     char profile[24];
