@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { boundedMeasurement } = require('./measurement');
 
 test('real browser loads the UI and verifies transfer receipts', async ({ page }) => {
     const pageErrors = [];
@@ -172,24 +173,42 @@ test('Observatory inspects actual chart samples with keyboard and pointer input'
     await expect(chart).toHaveAttribute('data-selected-sample', '0');
 });
 
+test('failed WebSocket upgrade keeps both loaded directions on warm HTTP', async ({ page }) => {
+    test.setTimeout(90_000);
+    const session = await boundedMeasurement(page, { rejectUpgrade: true });
+    const upgrades = [];
+    session.on('Network.webSocketCreated', ({ url }) => upgrades.push(new URL(url).pathname));
+    await page.goto('/phosphor.html');
+    const result = await page.evaluate(async () => {
+        await window.NetspeedApp.startTest();
+        return window.NetspeedApp.state.evidence;
+    });
+    expect(upgrades).toEqual(['/__ws-disabled']);
+    expect(result.error).toBeFalsy();
+    expect(result.stageOutcomes.complete.outcome).toBe('succeeded');
+    expect(result.httpTransport.latency).toMatchObject({ fallbackUsed: true, activeTransport: 'http' });
+    for (const direction of ['download', 'upload']) {
+        const windows = result.throughputSamples.filter(s => s.direction === direction && s.sampleKind === 'window');
+        expect(windows).toHaveLength(3);
+        const probes = result.latencySamples.filter(s => s.condition === direction);
+        expect(probes.length).toBeGreaterThanOrEqual(3);
+        for (const probe of probes) {
+            expect(probe).toMatchObject({ probeTransport: 'http', loadOverlapped: true, connectionSetupExcluded: true });
+            expect(probe.rttMs).toBeGreaterThan(0);
+            const { before, after } = probe.loadOverlapEvidence;
+            expect(before.active).toBeGreaterThan(0);
+            expect(after.active).toBeGreaterThan(0);
+            expect(before.gapGeneration).toBe(after.gapGeneration);
+        }
+    }
+});
+
 test('progress rail preserves unavailable packet-path outcome after completion', async ({ page }) => {
     test.setTimeout(90_000);
-    const session = await page.context().newCDPSession(page);
-    await session.send('Network.emulateNetworkConditions', { offline: false, latency: 5, downloadThroughput: 10000000, uploadThroughput: 2000000 });
-
-    await page.route('**/meta', async route => {
-        const response = await route.fetch();
-        const meta = await response.json();
-        meta.packetLossFrameVersion = 0;
-        meta.maxTransferBytes = 1_000_000;
-        meta.maxConcurrentTransfersPerClient = 2;
-        await route.fulfill({ response, json: meta });
-    });
-
+    await boundedMeasurement(page);
     await page.goto('/alternate.html');
     await page.evaluate(() => {
         window.NetspeedApp.SpeedTest.CONFIG.latencyProbes = 3;
-        window.NetspeedApp.SpeedTest.CONFIG.loadedLatencyProbes = 3;
         window.NetspeedApp.SpeedTest.CONFIG.packetLossPackets = 3;
         window.NetspeedApp.SpeedTest.CONFIG.packetLossInterval = 0;
         window.NetspeedApp.SpeedTest.CONFIG.packetLossExtraWait = 0;
@@ -236,7 +255,6 @@ test('progress rail preserves a failed transfer stage instead of completing the 
     await page.goto('/alternate.html');
     await page.evaluate(() => {
         window.NetspeedApp.SpeedTest.CONFIG.latencyProbes = 3;
-        window.NetspeedApp.SpeedTest.CONFIG.loadedLatencyProbes = 3;
     });
 
     await page.locator('#startTestBtn').click();
@@ -377,23 +395,11 @@ test('Standard measures packet delivery through an actual TURN allocation', asyn
     test.setTimeout(90000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.route('https://unpkg.com/**', route => route.abort());
-    // Bound the HTTP phase on fast loopback and leave the ICE routes untouched.
-    const session = await page.context().newCDPSession(page);
-    await session.send('Network.emulateNetworkConditions', {
-        offline: false, latency: 5, downloadThroughput: 10000000, uploadThroughput: 2000000
-    });
-    await page.route('**/meta', async route => {
-        const response = await route.fetch();
-        const meta = await response.json();
-        meta.maxTransferBytes = 1_000_000;
-        meta.maxConcurrentTransfersPerClient = 2;
-        await route.fulfill({ response, json: meta });
-    });
+    await boundedMeasurement(page, { packets: true });
     await page.goto('/');
     await page.evaluate(() => {
         Object.assign(window.NetspeedApp.SpeedTest.CONFIG, {
-            latencyProbes: 5, loadedLatencyProbes: 3,
+            latencyProbes: 5,
             packetLossPackets: 30, packetLossExtraWait: 500
         });
     });

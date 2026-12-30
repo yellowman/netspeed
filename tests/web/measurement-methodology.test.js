@@ -199,6 +199,57 @@ async function testLoadedProbeAcceptsQuorumWhenWindowStops() {
     }
 }
 
+async function testTwoValidProbesAndAGapCannotPass() {
+    const activity = hooks.createLoadActivity();
+    let token = activity.begin(true);
+    let calls = 0;
+    try {
+        await assert.rejects(hooks.runLoadedLatencyProbes('upload', 5, activity, async condition => {
+            if (++calls === 3) {
+                // Both snapshots show a transfer, but they belong to different intervals.
+                activity.end(token);
+                token = activity.begin(true);
+            }
+            return { condition, rttMs: 5, probeTransport: 'http' };
+        }, () => calls === 3), /2\/5 continuously-overlapped probes/);
+        assert.equal(calls, 3);
+    } finally {
+        activity.end(token);
+    }
+}
+
+async function testFixedUploadBodyIsShared() {
+    hooks.setServerCapabilities(1_000_000, 1, 2, 1);
+    const originalFetch = global.fetch;
+    const originalRequest = global.Request;
+    const bodies = [];
+    const chunkBytes = 65536;
+    try {
+        global.Request = undefined;
+        hooks.resetRequestStreamingSupport();
+        global.fetch = async (url, { body }) => {
+            bodies.push(body);
+            await new Promise(resolve => setTimeout(resolve, 2));
+            return new Response(JSON.stringify({
+                ok: true, acceptedBytes: body.size ?? body.byteLength, serverDurationNs: 1_000_000
+            }), { headers: { 'Content-Type': 'application/json' } });
+        };
+        const { sample } = await hooks.runThroughputWindow('upload', {
+            chunkBytes, concurrency: 2, windowDurationMs: 30
+        }, 0, false);
+        assert.ok(bodies.length >= 2);
+        assert.ok(bodies.every(body => body === bodies[0]));
+        assert.ok(bodies[0] instanceof Blob);
+        assert.deepEqual(new Uint8Array(await bodies[0].arrayBuffer()), new Uint8Array(chunkBytes));
+        assert.equal(sample.sizeBytes, chunkBytes * bodies.length);
+        assert.deepEqual(sample.rejectedTransfers, []);
+    } finally {
+        global.fetch = originalFetch;
+        global.Request = originalRequest;
+        hooks.resetRequestStreamingSupport();
+    }
+}
+
 async function testWindowRepeatsOnlyBoundedRequests() {
     hooks.setServerCapabilities(1_000_000, 1, 2, 1);
     let active = 0;
@@ -388,7 +439,9 @@ async function main() {
     await testLoadedProbeWaitCleanup();
     await testLoadedProbeRejectsGapSpanningSample();
     await testLoadedProbeAcceptsQuorumWhenWindowStops();
+    await testTwoValidProbesAndAGapCannotPass();
     await testWindowRepeatsOnlyBoundedRequests();
+    await testFixedUploadBodyIsShared();
     await testPacketReportConsistencyAndDirectionalConfidence();
     await testSummaryAndConfidenceParity();
     console.log('browser measurement methodology tests passed');

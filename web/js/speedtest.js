@@ -1258,6 +1258,14 @@ const SpeedTest = (function() {
         };
     }
 
+    function fixedUploadBody(bytes) {
+        // XHR and fetch snapshot mutable buffers on each send. Reuse an
+        // immutable body so neither the browser nor attached network observers
+        // need to copy the payload for each request in a timed window.
+        const payload = new Uint8Array(bytes);
+        return typeof Blob === 'undefined' ? payload : new Blob([payload]);
+    }
+
     /**
      * Run one exact, verified upload. Fixed-window callers pass a reusable
      * bounded payload or a request-stream factory; direct callers retain the
@@ -1267,8 +1275,8 @@ const SpeedTest = (function() {
         if (uploadReceiptVersion < REQUIRED_UPLOAD_RECEIPT_VERSION) {
             throw new Error('Server does not support verified upload receipts');
         }
-        const windowBody = typeof bodySource === 'function' || bodySource instanceof Uint8Array;
-        const maximum = windowBody ? Math.min(serverMaxTransferBytes, MAX_WINDOW_CHUNK_BYTES) : maxUploadBytes();
+        const streaming = typeof bodySource === 'function';
+        const maximum = streaming ? Math.min(serverMaxTransferBytes, MAX_WINDOW_CHUNK_BYTES) : maxUploadBytes();
         if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > maximum) {
             throw new Error(`Upload size ${bytes} exceeds browser maximum ${maximum}`);
         }
@@ -1282,15 +1290,14 @@ const SpeedTest = (function() {
         });
         const url = apiURL(path);
 
-        let descriptor = null;
-        if (typeof bodySource === 'function') descriptor = bodySource(activity);
+        const descriptor = streaming ? bodySource(activity) : null;
         const body = descriptor?.body || bodySource || new Uint8Array(bytes);
         const expectedFraming = descriptor ? 'chunked' : 'fixed';
         let token = null;
 
         try {
             let response;
-            if (!descriptor && activity && typeof XMLHttpRequest !== 'undefined' && body instanceof Uint8Array && xhrCanHonorCredentials(url)) {
+            if (!descriptor && activity && typeof XMLHttpRequest !== 'undefined' && xhrCanHonorCredentials(url)) {
                 response = await uploadWithXHR(url, body, activity);
             } else {
                 if (activity && !descriptor) token = activity.begin(false);
@@ -1606,9 +1613,11 @@ const SpeedTest = (function() {
             await Promise.all(downloadPromises);
 
             const uploadPromises = [];
+            const bytes = ALL_UPLOAD_PROFILES['100kB'].bytes;
+            const payload = fixedUploadBody(bytes);
             for (let i = 0; i < warmupConcurrency; i++) {
                 uploadPromises.push(
-                    runUpload(ALL_UPLOAD_PROFILES['100kB'].bytes, 'warmup', i)
+                    runUpload(bytes, 'warmup', i, null, null, payload)
                         .catch(() => {})
                 );
             }
@@ -1809,6 +1818,7 @@ const SpeedTest = (function() {
         const samples = [];
 
         for (const [profileName, profile] of Object.entries(profiles)) {
+            const payload = direction === 'upload' ? fixedUploadBody(profile.bytes) : null;
             let successful = 0;
             let lastError = null;
             for (let run = 0; run < profile.runs; run++) {
@@ -1817,7 +1827,7 @@ const SpeedTest = (function() {
                 try {
                     const sample = direction === 'download'
                         ? await runDownload(profile.bytes, profileName, run)
-                        : await runUpload(profile.bytes, profileName, run);
+                        : await runUpload(profile.bytes, profileName, run, null, null, payload);
                     sample.sampleKind = 'baseline';
                     samples.push(sample);
                     results.throughputSamples.push(sample);
@@ -1904,7 +1914,7 @@ const SpeedTest = (function() {
         if (direction === 'upload') {
             uploadBodySource = supportsStreamingRequestBodies()
                 ? activityForRequest => createStreamingUploadBody(plan.chunkBytes, activityForRequest)
-                : new Uint8Array(plan.chunkBytes);
+                : fixedUploadBody(plan.chunkBytes);
         }
 
         let releaseWorkers;
