@@ -38,6 +38,7 @@ typedef struct {
 
 typedef struct {
     pthread_mutex_t mutex;
+    pthread_cond_t started;
     int active;
     uint64_t gap_generation;
 } load_activity_t;
@@ -819,10 +820,12 @@ static void load_activity_init(load_activity_t *activity)
 {
     memset(activity, 0, sizeof(*activity));
     pthread_mutex_init(&activity->mutex, NULL);
+    pthread_cond_init(&activity->started, NULL);
 }
 
 static void load_activity_destroy(load_activity_t *activity)
 {
+    pthread_cond_destroy(&activity->started);
     pthread_mutex_destroy(&activity->mutex);
 }
 
@@ -830,7 +833,9 @@ static void load_begin(void *opaque)
 {
     load_activity_t *activity = opaque;
     pthread_mutex_lock(&activity->mutex);
-    activity->active++;
+    if (activity->active++ == 0) {
+        pthread_cond_signal(&activity->started);
+    }
     pthread_mutex_unlock(&activity->mutex);
 }
 
@@ -856,16 +861,20 @@ static load_snapshot_t load_snapshot(load_activity_t *activity)
     return snapshot;
 }
 
-static bool wait_for_load(load_activity_t *activity, window_control_t *control, int timeout_ms)
+/* The window owner wakes the probe on shutdown, even if no transfer
+ * ever reached the body callback. Check and wait under the same lock. */
+static bool wait_for_load(load_activity_t *activity, window_control_t *control,
+                          load_snapshot_t *snapshot)
 {
-    int64_t deadline = timing_monotonic_ms() + timeout_ms;
-    while (timing_monotonic_ms() < deadline && !atomic_load(&control->stop)) {
-        if (load_snapshot(activity).active > 0) {
-            return true;
-        }
-        timing_sleep_ms(2);
+    pthread_mutex_lock(&activity->mutex);
+    while (activity->active == 0 && !atomic_load(&control->stop)) {
+        pthread_cond_wait(&activity->started, &activity->mutex);
     }
-    return false;
+    snapshot->active = activity->active;
+    snapshot->gap_generation = activity->gap_generation;
+    bool running = !atomic_load(&control->stop);
+    pthread_mutex_unlock(&activity->mutex);
+    return running;
 }
 
 static void aggregate_success(window_aggregate_t *aggregate, int64_t bytes)
@@ -945,13 +954,9 @@ static void *loaded_probe_main(void *opaque)
         if (atomic_load(&task->control->stop) || task->test->aborted) {
             break;
         }
-        if (!wait_for_load(task->activity, task->control, 2000)) {
-            snprintf(task->error_message, sizeof(task->error_message), "%s", "timed out waiting for sustained load");
-            continue;
-        }
-        load_snapshot_t before = load_snapshot(task->activity);
-        if (before.active <= 0) {
-            continue;
+        load_snapshot_t before;
+        if (!wait_for_load(task->activity, task->control, &before)) {
+            break;
         }
         latency_sample_t sample;
         int error = measure_latency_with_session(task->test, &session, task->condition, attempt, &sample);
@@ -1062,12 +1067,17 @@ static int run_window(speedtest_t *test, const char *direction, window_plan_t pl
         }
     }
 
-    int64_t stop_at = timing_monotonic_ms() + plan.window_duration_ms;
-    while (timing_monotonic_ms() < stop_at && !test->aborted &&
-           timing_before_deadline(&test->deadline)) {
-        timing_sleep_ms(2);
+    int64_t stop_at = (int64_t)window_start.tv_sec * 1000 +
+                      window_start.tv_nsec / 1000000 + plan.window_duration_ms;
+    int64_t deadline = (int64_t)test->deadline.tv_sec * 1000 +
+                       test->deadline.tv_nsec / 1000000;
+    if (!test->aborted && !atomic_load(&control.stop)) {
+        timing_event_wait(&test->wake, stop_at < deadline ? stop_at : deadline);
     }
+    pthread_mutex_lock(&activity.mutex);
     atomic_store(&control.stop, true);
+    pthread_cond_signal(&activity.started);
+    pthread_mutex_unlock(&activity.mutex);
 
     if (probe_started) {
         pthread_join(probe_thread, NULL);
@@ -1244,6 +1254,7 @@ int speedtest_packet_loss(speedtest_t *test)
         .deadline = test->deadline,
         .aborted = &test->aborted,
         .progress = test->on_progress,
+        .wake = &test->wake,
     };
     char error[MAX_ERROR_LEN] = {0};
     int result = packet_loss_run(&config, &test->results.packet_loss, error, sizeof(error));
@@ -1262,6 +1273,7 @@ void speedtest_init(speedtest_t *test, config_t *config)
     memset(test, 0, sizeof(*test));
     pthread_mutex_init(&test->error_mutex, NULL);
     pthread_mutex_init(&test->websocket_latency_mutex, NULL);
+    timing_event_init(&test->wake);
     test->config = config;
     struct timespec now;
     timing_now(&now);
@@ -1291,6 +1303,7 @@ void speedtest_abort(speedtest_t *test)
 {
     if (test) {
         test->aborted = 1;
+        timing_event_signal(&test->wake);
     }
 }
 
@@ -1302,6 +1315,7 @@ void speedtest_cleanup(speedtest_t *test)
         pthread_mutex_unlock(&test->websocket_latency_mutex);
         pthread_mutex_destroy(&test->websocket_latency_mutex);
         pthread_mutex_destroy(&test->error_mutex);
+        timing_event_close(&test->wake);
     }
 }
 
@@ -1317,6 +1331,10 @@ const char *speedtest_error(const speedtest_t *test)
 
 int speedtest_run(speedtest_t *test)
 {
+    if (test->wake.read_fd < 0) {
+        set_error(test, "cannot create measurement notification pipe");
+        return ERR_NETWORK;
+    }
     results_t *results = &test->results;
     memset(results, 0, sizeof(*results));
     snprintf(results->server_url, sizeof(results->server_url), "%s", test->config->server_url);

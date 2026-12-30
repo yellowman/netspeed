@@ -4,6 +4,7 @@
 
 #include "http.h"
 #include "types.h"
+#include "timing.h"
 
 #include <signal.h>
 
@@ -15,6 +16,7 @@ typedef struct {
     struct timespec deadline;
     volatile sig_atomic_t *aborted;
     packet_progress_fn progress;
+    const timing_event_t *wake;
 } packet_loss_config_t;
 
 int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *result,

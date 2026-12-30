@@ -289,6 +289,7 @@ static int netspeed_strict_main(int argc, char **argv)
 
     output_header(&output, config.server_url);
     int status = speedtest_run(&test);
+    global_test = NULL;
     if (status != ERR_OK) {
         output_error(&output, speedtest_error(&test));
         speedtest_cleanup(&test);

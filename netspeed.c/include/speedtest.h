@@ -4,6 +4,7 @@
 
 #include "http.h"
 #include "types.h"
+#include "timing.h"
 #include "websocket_ping.h"
 
 #include <pthread.h>
@@ -17,6 +18,7 @@ typedef struct speedtest {
     results_t results;
     progress_fn on_progress;
     volatile sig_atomic_t aborted;
+    timing_event_t wake;
     struct timespec deadline;
     pthread_mutex_t error_mutex;
     char last_error[MAX_ERROR_LEN];

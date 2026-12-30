@@ -827,6 +827,8 @@ const SpeedTest = (function() {
     let abortController = null;
     let isRunning = false;
     let isPaused = false;
+    let resumed;
+    let releasePause;
     let timingFallbackCount = 0;
     let resourceTimingUsed = false;
 
@@ -951,20 +953,37 @@ const SpeedTest = (function() {
         // Resource Timing API stores absolute URLs, so convert relative to absolute
         const absoluteUrl = new URL(url, browserPageURL()).href;
 
-        // Try multiple times with increasing delays
-        for (let attempt = 0; attempt < 5; attempt++) {
-            const entries = performance.getEntriesByName(absoluteUrl, 'resource');
-            if (entries.length > 0) {
-                const entry = entries[entries.length - 1];
-                if (entry.responseStart > 0 && entry.responseEnd > 0) {
-                    return entry;
-                }
-            }
-            // Wait increasingly longer for the browser to record the entry
-            await new Promise(resolve => setTimeout(resolve, attempt * 5));
-        }
+        const matching = entries => entries.find(entry =>
+            entry.name === absoluteUrl && entry.responseStart > 0 && entry.responseEnd > 0);
+        const entries = performance.getEntriesByName(absoluteUrl, 'resource');
+        const current = entries[entries.length - 1];
+        if (current?.responseStart > 0 && current.responseEnd > 0) return current;
+        if (typeof PerformanceObserver === 'undefined') return null;
 
-        return null;
+        // Fetch can settle just before its timing entry is published. Buffered
+        // delivery also covers entries published between lookup and subscribe.
+        const signal = abortController?.signal;
+        if (signal?.aborted) return null;
+        return new Promise(resolve => {
+            const observer = new PerformanceObserver(list => {
+                const entry = matching(list.getEntries());
+                if (entry) finish(entry);
+            });
+            const finish = entry => {
+                observer.disconnect();
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', cancel);
+                resolve(entry);
+            };
+            const cancel = () => finish(null);
+            const timer = setTimeout(cancel, 50);
+            signal?.addEventListener('abort', cancel);
+            try {
+                observer.observe({ type: 'resource', buffered: true });
+            } catch {
+                cancel();
+            }
+        });
     }
 
     function createLoadActivity() {
@@ -972,11 +991,15 @@ const SpeedTest = (function() {
         let gapGeneration = 0;
         let impreciseActive = 0;
         let impreciseGeneration = 0;
+        const waiters = new Set();
 
         return {
             begin(accurate = true) {
                 const token = { accurate, ended: false };
                 active++;
+                // Buffered chunks can drain before a polling timer gets a turn.
+                // Wake the probe on the first active transfer in this interval.
+                if (active === 1) for (const wake of waiters) wake();
                 if (!accurate) {
                     impreciseActive++;
                     impreciseGeneration++;
@@ -995,14 +1018,25 @@ const SpeedTest = (function() {
             snapshot() {
                 return { active, gapGeneration, impreciseActive, impreciseGeneration };
             },
-            async waitActive(timeoutMs = 2000, signal = abortController?.signal, shouldStop = () => false) {
-                const deadline = performance.now() + timeoutMs;
-                while (active <= 0) {
-                    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-                    if (shouldStop()) throw new Error('Sustained window ended');
-                    if (performance.now() >= deadline) throw new Error('Timed out waiting for sustained load');
-                    await sleep(2);
-                }
+            waitActive(timeoutMs = 2000, signal = abortController?.signal) {
+                if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+                if (active > 0) return Promise.resolve();
+                return new Promise((resolve, reject) => {
+                    const wake = error => {
+                        clearTimeout(timer);
+                        signal?.removeEventListener('abort', abort);
+                        waiters.delete(wake);
+                        if (error) reject(error);
+                        else resolve();
+                    };
+                    const abort = () => wake(new DOMException('Aborted', 'AbortError'));
+                    const timer = setTimeout(() => wake(new Error('Timed out waiting for sustained load')), timeoutMs);
+                    signal?.addEventListener('abort', abort);
+                    waiters.add(wake);
+                });
+            },
+            stopWaiting() {
+                for (const wake of waiters) wake(new Error('Sustained window ended'));
             }
         };
     }
@@ -1358,7 +1392,7 @@ const SpeedTest = (function() {
         };
     }
 
-    async function runLatencyAttempt(condition, seq, attempt = 0) {
+    async function runLatencyAttempt(condition, seq, attempt = 0, activity) {
         const measId = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}-${attempt}`;
         const request = HTTPTransport.buildLatencyRequest(measurementSelection, {
             measId,
@@ -1367,6 +1401,7 @@ const SpeedTest = (function() {
         });
         const url = apiURL(request.path);
 
+        const before = activity?.snapshot();
         const startedAt = Date.now();
         const manualStart = performance.now();
         const response = await fetch(url, requestOptions({
@@ -1388,6 +1423,10 @@ const SpeedTest = (function() {
         const received = await consumeResponseBody(response, 0);
         if (received !== 0) throw new Error(`Latency response contained ${received} bytes; expected 0`);
         const manualEnd = performance.now();
+        const endedAt = Date.now();
+        // The HTTP exchange is over. Publication of timing metadata can
+        // happen after the load ends and must not extend the probe interval.
+        const after = activity?.snapshot();
 
         // requestStart to responseStart excludes response-body transfer and is
         // the browser's closest available approximation of request/response RTT.
@@ -1420,7 +1459,6 @@ const SpeedTest = (function() {
         // fetchStart fallback does not, unless reuse itself was observed.
         const connectionSetupExcluded = timingSource === 'resource-timing' || reuse.connectionReused === true;
         noteNextHopProtocol(reuse.nextHopProtocol);
-        const endedAt = Date.now();
         return {
             ts: endedAt,
             startedAt,
@@ -1428,6 +1466,7 @@ const SpeedTest = (function() {
             rttMs,
             condition,
             loadOverlapped: false,
+            ...(activity && { loadOverlapEvidence: { before, after } }),
             timingSource,
             connectionReused: reuse.connectionReused,
             connectionSetupMs: reuse.connectionSetupMs,
@@ -1448,7 +1487,7 @@ const SpeedTest = (function() {
      * requestStart-to-responseStart remains usable because it excludes setup;
      * manual/fetchStart fallbacks are rejected rather than mislabeled as warm.
      */
-    async function runLatencyProbe(condition, seq) {
+    async function runLatencyProbe(condition, seq, activity) {
         let probeFallbackReason = '';
         if (websocketLatency && !websocketLatency.disabled()) {
             try {
@@ -1474,7 +1513,7 @@ const SpeedTest = (function() {
         const attempts = measurementSelection.warmConnectionPing ? 3 : 1;
         let lastRejected = null;
         for (let attempt = 0; attempt < attempts; attempt++) {
-            const sample = await runLatencyAttempt(condition, seq, attempt);
+            const sample = await runLatencyAttempt(condition, seq, attempt, activity);
             if (measurementSelection.warmConnectionPing && sample.connectionReused === false) {
                 lastRejected = { sample, reason: 'cold' };
                 results.discardedLatencySamples.push({ ...sample, discardReason: 'cold-connection' });
@@ -1615,7 +1654,7 @@ const SpeedTest = (function() {
         // Run the initial probes sequentially to estimate connection quality.
         for (let i = 0; i < Math.min(initialProbes, totalProbes); i++) {
             if (abortController?.signal.aborted) break;
-            while (isPaused) await sleep(100);
+            while (isPaused) await resumed;
 
             try {
                 const sample = await runLatencyProbe('unloaded', i);
@@ -1665,7 +1704,7 @@ const SpeedTest = (function() {
             // Fast connection: batch remaining probes
             while (probeIndex < totalProbes) {
                 if (abortController?.signal.aborted) break;
-                while (isPaused) await sleep(100);
+                while (isPaused) await resumed;
 
                 const batchEnd = Math.min(probeIndex + batchSize, totalProbes);
                 const batchPromises = [];
@@ -1706,7 +1745,7 @@ const SpeedTest = (function() {
             // Slow/high-latency connection: continue sequential
             for (let i = probeIndex; i < totalProbes; i++) {
                 if (abortController?.signal.aborted) break;
-                while (isPaused) await sleep(100);
+                while (isPaused) await resumed;
 
                 try {
                     const sample = await runLatencyProbe('unloaded', i);
@@ -1777,7 +1816,7 @@ const SpeedTest = (function() {
             let lastError = null;
             for (let run = 0; run < profile.runs; run++) {
                 if (abortController?.signal.aborted) break;
-                while (isPaused) await sleep(100);
+                while (isPaused) await resumed;
                 try {
                     const sample = direction === 'download'
                         ? await runDownload(profile.bytes, profileName, run)
@@ -1816,12 +1855,14 @@ const SpeedTest = (function() {
         for (let attempt = 0; attempt < maxAttempts && samples.length < count; attempt++) {
             if (shouldStop()) break;
             try {
-                await activity.waitActive(2000, abortController?.signal, shouldStop);
-                const before = activity.snapshot();
-                if (before.active <= 0) continue;
+                await activity.waitActive();
+                if (shouldStop()) break;
+                const start = activity.snapshot();
+                if (start.active <= 0) continue;
 
-                const sample = await probeFunction(condition, attempt);
-                const after = activity.snapshot();
+                const sample = await probeFunction(condition, attempt, activity);
+                const before = sample.loadOverlapEvidence?.before ?? start;
+                const after = sample.loadOverlapEvidence?.after ?? activity.snapshot();
                 const overlapped = before.active > 0 && after.active > 0 &&
                     before.gapGeneration === after.gapGeneration;
                 if (!overlapped) {
@@ -1914,6 +1955,7 @@ const SpeedTest = (function() {
         // probe loop cannot extend a nominal 1.5-second window indefinitely.
         await sleep(plan.windowDurationMs);
         stopRequested = true;
+        activity.stopWaiting();
         await Promise.all([Promise.all(workers), probePromise]);
         const windowEnd = performance.now();
 
@@ -1954,7 +1996,7 @@ const SpeedTest = (function() {
         const loadedSamples = [];
         for (let windowIndex = 0; windowIndex < plan.windows; windowIndex++) {
             // Pause between windows so each timed sample stays contiguous.
-            while (isPaused) await sleep(100);
+            while (isPaused) await resumed;
             if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
             const measurement = await runThroughputWindow(
                 direction,
@@ -3031,7 +3073,7 @@ const SpeedTest = (function() {
         if (isRunning) return;
 
         isRunning = true;
-        isPaused = false;
+        resume();
         abortController = new AbortController();
         timingFallbackCount = 0;
         resourceTimingUsed = false;
@@ -3165,7 +3207,7 @@ const SpeedTest = (function() {
 
             // Run packet loss test. An unsupported packet frame is an explicit
             // unavailable outcome, not a successful stage and not measured zero.
-            while (isPaused) await sleep(100);
+            while (isPaused) await resumed;
             if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
             emitStageChange('packet-loss', 'running');
             if (callbacks.onProgress) callbacks.onProgress('packet-loss', 0);
@@ -3227,14 +3269,16 @@ const SpeedTest = (function() {
         }
         closeWebSocketLatency();
         isRunning = false;
-        isPaused = false;
+        resume();
     }
 
     /**
      * Pause the test
      */
     function pause() {
+        if (isPaused) return;
         isPaused = true;
+        resumed = new Promise(resolve => { releasePause = resolve; });
     }
 
     /**
@@ -3242,6 +3286,8 @@ const SpeedTest = (function() {
      */
     function resume() {
         isPaused = false;
+        releasePause?.();
+        releasePause = resumed = undefined;
     }
 
     /**

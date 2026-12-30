@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yellowman/netspeed/internal/protocol"
@@ -23,6 +24,59 @@ func testClient(server *httptest.Server) *Client {
 	c.maxTransferBytes = 2_000_000
 	c.uploadReceiptVersion = protocol.UploadReceiptVersion
 	return c
+}
+
+func TestLoadActivityWakesOnBegin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var activity loadActivity
+		done := make(chan error, 2)
+		start := time.Now()
+		for range 2 {
+			go func() { done <- activity.waitActive(context.Background(), time.Second) }()
+		}
+		synctest.Wait()
+		activity.begin()
+		defer activity.end()
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("load notification required a timer advance of %v", elapsed)
+		}
+	})
+}
+
+func TestLoadActivityWaitEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var activity loadActivity
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- activity.waitActive(ctx, time.Second) }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != context.Canceled {
+			t.Fatalf("cancelled wait returned %v", err)
+		}
+		if err := activity.waitActive(context.Background(), time.Second); err == nil {
+			t.Fatal("idle wait did not time out")
+		}
+		activity.begin()
+		activity.end()
+		go func() { done <- activity.waitActive(context.Background(), time.Second) }()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("previous interval woke a new wait: %v", err)
+		default:
+		}
+		activity.begin()
+		defer activity.end()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestContainsTURNURL(t *testing.T) {

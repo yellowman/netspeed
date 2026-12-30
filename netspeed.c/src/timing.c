@@ -1,6 +1,58 @@
 #include "timing.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
 #include <stdio.h>
+#include <unistd.h>
+
+bool timing_event_init(timing_event_t *event)
+{
+    int fd[2];
+    event->read_fd = event->write_fd = -1;
+    if (pipe(fd) < 0) return false;
+    if (fcntl(fd[1], F_SETFL, O_NONBLOCK) < 0) {
+        close(fd[0]);
+        close(fd[1]);
+        return false;
+    }
+    event->read_fd = fd[0];
+    event->write_fd = fd[1];
+    return true;
+}
+
+void timing_event_close(timing_event_t *event)
+{
+    if (event->write_fd >= 0) close(event->write_fd);
+    if (event->read_fd >= 0) close(event->read_fd);
+    event->read_fd = event->write_fd = -1;
+}
+
+/* Called from the SIGINT/SIGTERM handler as well as WebRTC callbacks.
+ * A full pipe already has a wakeup pending. */
+void timing_event_signal(const timing_event_t *event)
+{
+    int saved_errno = errno;
+    while (write(event->write_fd, "!", 1) < 0 && errno == EINTR) {}
+    errno = saved_errno;
+}
+
+bool timing_event_wait(const timing_event_t *event, int64_t until_ms)
+{
+    struct pollfd pfd = {.fd = event->read_fd, .events = POLLIN};
+    for (;;) {
+        int64_t left = until_ms - timing_monotonic_ms();
+        if (left <= 0) return false;
+        int rc = poll(&pfd, 1, left > INT_MAX ? INT_MAX : (int)left);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc <= 0 || !(pfd.revents & POLLIN)) return false;
+        char buffer[64];
+        ssize_t count = read(pfd.fd, buffer, sizeof(buffer));
+        if (count < 0 && errno == EINTR) continue;
+        return count > 0;
+    }
+}
 
 void timing_now(struct timespec *ts)
 {

@@ -7,6 +7,18 @@
 #include <stddef.h>
 #include <time.h>
 
+/* One reader, many writers. A pending notification survives the gap
+ * between testing a predicate and going to sleep. */
+typedef struct {
+    int read_fd;
+    int write_fd;
+} timing_event_t;
+
+bool timing_event_init(timing_event_t *event);
+void timing_event_close(timing_event_t *event);
+void timing_event_signal(const timing_event_t *event);
+bool timing_event_wait(const timing_event_t *event, int64_t until_ms);
+
 void timing_now(struct timespec *ts);
 int64_t timing_now_ms(void);
 double timing_diff_ms(const struct timespec *start, const struct timespec *end);

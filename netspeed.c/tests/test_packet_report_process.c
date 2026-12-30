@@ -27,7 +27,10 @@ int main(int argc, char **argv)
     struct timespec deadline;
     timing_now(&deadline);
     deadline.tv_sec += 10;
+    timing_event_t wake;
+    if (!timing_event_init(&wake)) return 1;
     packet_loss_config_t config = {
+        .wake = &wake,
         .http = &http,
         .server_frame_version = NETSPEED_PACKET_FRAME_VERSION,
         .deadline = deadline,
@@ -37,6 +40,7 @@ int main(int argc, char **argv)
     packet_loss_result_t result;
     char error[512] = {0};
     int status = packet_loss_run(&config, &result, error, sizeof(error));
+    timing_event_close(&wake);
     http_global_cleanup();
     if (status != ERR_OK) {
         fprintf(stderr, "packet_loss_run returned %d: %s\n", status, error);
@@ -46,7 +50,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "ok:false packet report was accepted as a measurement\n");
         return 1;
     }
-    if (!strstr(result.reason, "server rejected packet report")) {
+    const char *expected = "server rejected packet report";
+    if (getenv("TEST_NO_RELAY")) expected = "no TURN relay candidate";
+    if (getenv("TEST_DIRECT") || getenv("TEST_NO_PAIR")) expected = "not a verified TURN relay";
+    if (getenv("TEST_SWITCH")) expected = "TURN relay path lost";
+    if (!strstr(result.reason, expected)) {
         fprintf(stderr, "unexpected unavailable reason: %s\n", result.reason);
         return 1;
     }

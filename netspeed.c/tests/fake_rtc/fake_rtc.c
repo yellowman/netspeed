@@ -40,7 +40,7 @@ void rtcSetUserPointer(int id, void *ptr)
 
 int rtcCreatePeerConnection(const rtcConfiguration *config)
 {
-    (void)config;
+    if (config->iceTransportPolicy != RTC_TRANSPORT_POLICY_RELAY) return -1;
     return TEST_PC;
 }
 
@@ -80,12 +80,28 @@ int rtcSetLocalDescription(int pc, const char *type)
 int rtcGetLocalDescription(int pc, char *buffer, int size)
 {
     (void)pc;
-    static const char offer[] = "v=0\r\na=fake-netspeed-offer\r\n";
-    int needed = (int)sizeof(offer);
+    const char *offer = getenv("TEST_NO_RELAY")
+        ? "v=0\r\na=candidate:1 1 UDP 1 192.0.2.1 4000 typ host\r\n"
+        : "v=0\r\na=candidate:1 1 UDP 1 192.0.2.1 4000 typ relay\r\n";
+    int needed = (int)strlen(offer) + 1;
     if (!buffer) return needed;
     if (size < needed) return -4;
-    memcpy(buffer, offer, sizeof(offer));
+    memcpy(buffer, offer, (size_t)needed);
     return needed;
+}
+
+int rtcGetSelectedCandidatePair(int pc, char *local, int local_size, char *remote, int remote_size)
+{
+    (void)pc;
+    static int calls;
+    const char *host = "candidate:1 1 UDP 1 192.0.2.2 4444 typ host";
+    const char *relay = "candidate:1 1 UDP 1 192.0.2.1 4000 typ relay raddr 0.0.0.0 rport 0";
+    if (getenv("TEST_NO_PAIR")) return -1;
+    if (getenv("TEST_DIRECT") || (getenv("TEST_SWITCH") && calls++ > 0)) relay = host;
+    if ((int)strlen(host) >= remote_size || (int)strlen(relay) >= local_size) return -4;
+    memcpy(local, relay, strlen(relay) + 1);
+    memcpy(remote, host, strlen(host) + 1);
+    return 0;
 }
 
 int rtcSetRemoteDescription(int pc, const char *sdp, const char *type)

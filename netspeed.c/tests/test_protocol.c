@@ -413,8 +413,26 @@ static void test_transport_negotiation(void)
           "cross-authority capability paths are rejected");
 }
 
+static void test_event_wakeup(void)
+{
+    timing_event_t wake;
+    if (!timing_event_init(&wake)) {
+        CHECK(false, "open notification pipe");
+        return;
+    }
+    /* A signal can arrive between checking the flag and entering poll. */
+    timing_event_signal(&wake);
+    timing_event_signal(&wake);
+    CHECK(timing_event_wait(&wake, timing_monotonic_ms() + 1000),
+          "wakeup before wait survives");
+    CHECK(!timing_event_wait(&wake, timing_monotonic_ms() + 2),
+          "consumed wakeups do not trigger the next wait");
+    timing_event_close(&wake);
+}
+
 int main(void)
 {
+    test_event_wakeup();
     test_packet_frame();
     test_statistics();
     test_summary_and_json();

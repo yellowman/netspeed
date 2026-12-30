@@ -170,6 +170,7 @@ typedef struct {
 
 typedef struct {
     pthread_mutex_t mutex;
+    const timing_event_t *wake;
     int pc;
     int dc;
     bool gathering_complete;
@@ -255,7 +256,8 @@ static char *credential_uri(http_session_t *session, const char *server,
                             const char *username, const char *credential)
 {
     if (strncasecmp(server, "turn:", 5) != 0 && strncasecmp(server, "turns:", 6) != 0) {
-        return strdup(server);
+        /* Standalone STUN URLs cannot produce a relay candidate. */
+        return NULL;
     }
     size_t scheme_len = strncasecmp(server, "turns:", 6) == 0 ? 6 : 5;
     char *escaped_user = http_escape(session, username);
@@ -282,6 +284,7 @@ static void RTC_API gathering_callback(int pc, rtcGatheringState state, void *op
     rtc_state_t *rtc = opaque;
     pthread_mutex_lock(&rtc->mutex);
     if (state == RTC_GATHERING_COMPLETE) rtc->gathering_complete = true;
+    timing_event_signal(rtc->wake);
     pthread_mutex_unlock(&rtc->mutex);
 }
 
@@ -292,6 +295,7 @@ static void RTC_API state_callback(int pc, rtcState state, void *opaque)
     pthread_mutex_lock(&rtc->mutex);
     if (state == RTC_FAILED || state == RTC_DISCONNECTED) rtc->failed = true;
     if (state == RTC_CLOSED) rtc->closed = true;
+    timing_event_signal(rtc->wake);
     pthread_mutex_unlock(&rtc->mutex);
 }
 
@@ -301,6 +305,7 @@ static void RTC_API open_callback(int id, void *opaque)
     rtc_state_t *rtc = opaque;
     pthread_mutex_lock(&rtc->mutex);
     rtc->open = true;
+    timing_event_signal(rtc->wake);
     pthread_mutex_unlock(&rtc->mutex);
 }
 
@@ -310,6 +315,7 @@ static void RTC_API closed_callback(int id, void *opaque)
     rtc_state_t *rtc = opaque;
     pthread_mutex_lock(&rtc->mutex);
     rtc->closed = true;
+    timing_event_signal(rtc->wake);
     pthread_mutex_unlock(&rtc->mutex);
 }
 
@@ -320,6 +326,7 @@ static void RTC_API error_callback(int id, const char *message, void *opaque)
     rtc_state_t *rtc = opaque;
     pthread_mutex_lock(&rtc->mutex);
     rtc->failed = true;
+    timing_event_signal(rtc->wake);
     pthread_mutex_unlock(&rtc->mutex);
 }
 
@@ -348,18 +355,26 @@ static void RTC_API message_callback(int id, const char *message, int size, void
     pthread_mutex_unlock(&rtc->mutex);
 }
 
+static int64_t packet_deadline(const packet_loss_config_t *config, int timeout_ms)
+{
+    int64_t end = timing_monotonic_ms() + timeout_ms;
+    int64_t limit = (int64_t)config->deadline.tv_sec * 1000 +
+                    config->deadline.tv_nsec / 1000000;
+    return end < limit ? end : limit;
+}
+
 static bool wait_flag(const packet_loss_config_t *config, rtc_state_t *rtc,
                       bool *field, int timeout_ms)
 {
-    int64_t deadline = timing_monotonic_ms() + timeout_ms;
-    while (timing_monotonic_ms() < deadline && !config_canceled(config)) {
+    int64_t deadline = packet_deadline(config, timeout_ms);
+    while (!config_canceled(config)) {
         pthread_mutex_lock(&rtc->mutex);
         bool value = *field;
-        bool failed = rtc->failed;
+        bool failed = rtc->failed || rtc->closed;
         pthread_mutex_unlock(&rtc->mutex);
-        if (value) return true;
         if (failed) return false;
-        timing_sleep_ms(10);
+        if (value) return true;
+        if (!timing_event_wait(rtc->wake, deadline)) return false;
     }
     return false;
 }
@@ -375,6 +390,34 @@ static char *local_description(int pc)
         return NULL;
     }
     return description;
+}
+
+/* Check the actual candidate, not merely the requested ICE policy. */
+static bool is_relay_candidate(const char *candidate)
+{
+    size_t length = strcspn(candidate, "\r\n");
+    const char *type = strstr(candidate, " typ ");
+    return type && type < candidate + length &&
+           strncmp(type, " typ relay", 10) == 0 &&
+           (type[10] == ' ' || type[10] == '\r' || type[10] == '\n' || type[10] == '\0');
+}
+
+static bool offer_has_relay(const char *sdp)
+{
+    for (const char *line = sdp; *line; ) {
+        if (strncmp(line, "a=candidate:", 12) == 0 && is_relay_candidate(line)) return true;
+        line = strchr(line, '\n');
+        if (!line) break;
+        line++;
+    }
+    return false;
+}
+
+static bool selected_relay(int pc)
+{
+    char local[2048], remote[2048];
+    return rtcGetSelectedCandidatePair(pc, local, sizeof(local), remote, sizeof(remote)) >= 0 &&
+           is_relay_candidate(local);
 }
 
 static char *exchange_offer(const packet_loss_config_t *config, const char *sdp,
@@ -504,6 +547,10 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         unavailable(result, "server does not support exact-size packet-loss frames v1");
         return ERR_OK;
     }
+    if (!config->wake || config->wake->read_fd < 0) {
+        unavailable(result, "missing packet-test notification pipe");
+        return ERR_OK;
+    }
     turn_credentials_t credentials;
     int status = fetch_turn_credentials(config, &credentials, error, error_len);
     if (status != ERR_OK) {
@@ -537,6 +584,7 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
     rtc_state_t rtc;
     memset(&rtc, 0, sizeof(rtc));
     pthread_mutex_init(&rtc.mutex, NULL);
+    rtc.wake = config->wake;
     rtc.pc = -1;
     rtc.dc = -1;
     rtcInitLogger(RTC_LOG_NONE, NULL);
@@ -587,6 +635,11 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         snprintf(reason, sizeof(reason), "%s", "failed to read local SDP offer");
         goto unavailable_cleanup;
     }
+    if (!offer_has_relay(offer)) {
+        free(offer);
+        snprintf(reason, sizeof(reason), "%s", "ICE gathering produced no TURN relay candidate");
+        goto unavailable_cleanup;
+    }
     char test_id[96] = {0};
     char *answer = exchange_offer(config, offer, test_id, sizeof(test_id), error, error_len);
     free(offer);
@@ -602,6 +655,11 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
     free(answer);
     if (!wait_flag(config, &rtc, &rtc.open, 15000)) {
         snprintf(reason, sizeof(reason), "%s", "ICE/data-channel connection timeout");
+        goto unavailable_cleanup;
+    }
+
+    if (!selected_relay(rtc.pc)) {
+        snprintf(reason, sizeof(reason), "%s", "selected ICE path is not a verified TURN relay");
         goto unavailable_cleanup;
     }
 
@@ -635,8 +693,10 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         snprintf(reason, sizeof(reason), "%s", "no exact-size packet probes were sent");
         goto unavailable_cleanup;
     }
-    int64_t drain_until = timing_monotonic_ms() + PACKET_LOSS_DRAIN_MS;
-    while (timing_monotonic_ms() < drain_until && !config_canceled(config)) timing_sleep_ms(10);
+    int64_t drain_until = packet_deadline(config, PACKET_LOSS_DRAIN_MS);
+    while (!config_canceled(config) && timing_event_wait(rtc.wake, drain_until)) {
+        /* State changes can also wake the reader during the drain period. */
+    }
 
     pthread_mutex_lock(&rtc.mutex);
     int ack_count = rtc.ack_count;
@@ -650,6 +710,10 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         rtt.median = stats_percentile(rtts, (size_t)ack_count, 50);
         rtt.p90 = stats_percentile(rtts, (size_t)ack_count, 90);
         jitter = stats_jitter(rtts, (size_t)ack_count);
+    }
+    if (!selected_relay(rtc.pc)) {
+        snprintf(reason, sizeof(reason), "%s", "TURN relay path lost during packet test");
+        goto unavailable_cleanup;
     }
     packet_report_t report;
     status = report_packet_test(config, test_id, actual_sent, ack_count, &rtt, jitter,

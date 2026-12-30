@@ -95,6 +95,7 @@ int rtcSetStateChangeCallback(int pc, rtcStateChangeCallbackFunc cb);
 int rtcSetGatheringStateChangeCallback(int pc, rtcGatheringStateCallbackFunc cb);
 int rtcSetLocalDescription(int pc, const char *type);
 int rtcSetRemoteDescription(int pc, const char *sdp, const char *type);
+int rtcGetSelectedCandidatePair(int pc, char *local, int local_size, char *remote, int remote_size);
 int rtcGetLocalDescription(int pc, char *buffer, int size);
 int rtcCreateDataChannelEx(int pc, const char *label, const rtcDataChannelInit *init);
 int rtcSetOpenCallback(int id, rtcOpenCallbackFunc cb);

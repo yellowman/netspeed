@@ -75,7 +75,9 @@ A complete C build uses libdatachannel's C API for the exact v2 packet test. It:
 1. obtains short-lived ICE/TURN credentials from `/api/turn/credentials`;
 2. creates a relay-only peer connection and an unordered, unreliable data
    channel named `packet-loss`;
-3. exchanges SDP through `/api/packet-test/offer`;
+3. requires a relay candidate before exchanging SDP through
+   `/api/packet-test/offer` and checks the selected local ICE candidate
+   before sending probes and again before reporting results;
 4. sends 1,000 exact 1,200-byte `NSPL` version-1 probe frames at 10 ms spacing;
 5. validates every acknowledgement's magic, version, type, sequence, declared
    length, and deterministic padding;

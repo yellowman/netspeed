@@ -291,6 +291,12 @@ increasing gap generation. A loaded probe is accepted only when:
 2. at least one measured transfer is active after the probe finishes; and
 3. the gap generation did not change during the probe.
 
+A worker entering an active interval wakes any waiting latency probe.
+Window shutdown also wakes the waiter if no transfer began. For browser HTTP
+probes the client takes the final activity snapshot when the response has
+been consumed. Waiting for the browser to publish Resource Timing data falls
+outside the measured interval.
+
 Any probe that crosses even a brief zero-active interval is rejected and retried.
 Download activity spans response-body consumption. Upload activity begins with
 request-body transmission and remains active through verified receipt completion.

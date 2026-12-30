@@ -390,6 +390,43 @@ async function testResponseContractRejections() {
     await assert.rejects(hooks.runDownload(4096, 'strict', 0), /distinct byte values/);
 }
 
+async function testTimingPublicationAfterLoadEnds() {
+    hooks.setServerCapabilities(1_000_000, 1);
+    hooks.setMeasurementTransport(capabilities({ httpPingMethods: ['HEAD'] }));
+    const saved = global.PerformanceObserver;
+    const activity = hooks.createLoadActivity();
+    const token = activity.begin();
+    let name;
+    let disconnected = false;
+    global.fetch = async url => {
+        name = absolute(url);
+        return new Response(null, { status: 200, headers: strictHeaders('latency', {
+            'Content-Type': 'application/octet-stream', 'Content-Length': '0'
+        }) });
+    };
+    global.PerformanceObserver = class {
+        constructor(callback) { this.callback = callback; }
+        observe() {
+            activity.end(token);
+            queueMicrotask(() => this.callback({ getEntries: () => [
+                { name: 'unrelated', responseStart: 1, responseEnd: 2 },
+                { name, connectStart: 1, connectEnd: 1, requestStart: 2, responseStart: 5, responseEnd: 6 }
+            ] }));
+        }
+        disconnect() { disconnected = true; }
+    };
+    try {
+        const samples = await hooks.runLoadedLatencyProbes('download', 1, activity,
+            hooks.runLatencyProbe, () => disconnected);
+        assert.equal(samples[0].rttMs, 3);
+        assert.equal(samples[0].loadOverlapEvidence.after.active, 1);
+        assert.equal(activity.snapshot().active, 0);
+        assert(disconnected);
+    } finally {
+        global.PerformanceObserver = saved;
+    }
+}
+
 async function testWarmLatencyDiscardAndEvidence() {
     hooks.setServerCapabilities(1_000_000, 1);
     hooks.setMeasurementTransport(capabilities({ httpPingMethods: ['HEAD'] }));
@@ -841,6 +878,7 @@ async function main() {
     await testXHRUploadPreservesTransportHeaders();
     await testResponseContractRejections();
     await testWarmLatencyDiscardAndEvidence();
+    await testTimingPublicationAfterLoadEnds();
     await testWarmLatencyRejectsOnlyColdAttempts();
     await testUnobservableReuseIsNotMislabeled();
     await testUnverifiableSetupIsRejected();

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -86,17 +87,19 @@ def main() -> int:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        completed = subprocess.run(
-            [str(binary), f"http://127.0.0.1:{server.server_port}", TOKEN],
-            text=True,
-            capture_output=True,
-            timeout=20,
-        )
-        if completed.returncode != 0:
-            raise AssertionError(
-                f"packet-report rejection fixture failed ({completed.returncode})\n"
-                f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+        for case in (None, "TEST_NO_RELAY", "TEST_DIRECT", "TEST_NO_PAIR", "TEST_SWITCH"):
+            completed = subprocess.run(
+                [str(binary), f"http://127.0.0.1:{server.server_port}", TOKEN],
+                text=True,
+                capture_output=True,
+                env={**os.environ, case: "1"} if case else None,
+                timeout=20,
             )
+            if completed.returncode != 0:
+                raise AssertionError(
+                    f"packet-report rejection fixture failed ({completed.returncode})\n"
+                    f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+                )
     finally:
         server.shutdown()
         server.server_close()

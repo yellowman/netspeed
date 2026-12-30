@@ -692,6 +692,7 @@ func selectWindowPlan(estimatedMbps float64, maxBytes int64, quick bool) windowP
 // is accepted only if active remained nonzero and the generation did not
 // change from probe start through probe end.
 type loadActivity struct {
+	started       chan struct{} // lazily allocated only while a probe needs a wakeup
 	mu            sync.Mutex
 	active        int
 	gapGeneration uint64
@@ -708,6 +709,10 @@ func (activity *loadActivity) begin() {
 	}
 	activity.mu.Lock()
 	activity.active++
+	if activity.started != nil {
+		close(activity.started)
+		activity.started = nil
+	}
 	activity.mu.Unlock()
 }
 
@@ -734,19 +739,25 @@ func (activity *loadActivity) snapshot() loadActivitySnapshot {
 func (activity *loadActivity) waitActive(ctx context.Context, timeout time.Duration) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	ticker := time.NewTicker(2 * time.Millisecond)
-	defer ticker.Stop()
-
 	for {
-		if activity.snapshot().active > 0 {
-			return nil
+		// Check and subscribe under the same lock so begin cannot be missed.
+		activity.mu.Lock()
+		if activity.active > 0 {
+			activity.mu.Unlock()
+			return ctx.Err()
 		}
+		if activity.started == nil {
+			activity.started = make(chan struct{})
+		}
+		started := activity.started
+		activity.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
 			return fmt.Errorf("timed out waiting for sustained load")
-		case <-ticker.C:
+		case <-started:
+			// A short transfer could already have ended. Recheck under lock.
 		}
 	}
 }
@@ -1003,6 +1014,9 @@ func (c *Client) runThroughputWindow(
 			stopWorkers()
 			cancelProbes()
 			workers.Wait()
+			if !probeDone {
+				probes = (<-probeResult).samples
+			}
 			return ThroughputSample{}, probes, ctx.Err()
 		case <-timer.C:
 			timerDone = true

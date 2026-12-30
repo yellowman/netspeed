@@ -91,6 +91,48 @@ async function testStreamingUploadBodyIsExactAndBounded() {
     assert.equal(activity.snapshot().active, 0);
 }
 
+// A streamed response may already have chunks queued when fetch resolves.
+// Its entire body can drain before another timer task is dispatched.
+async function testLoadedProbeStartsOnBodyArrival() {
+    const activity = hooks.createLoadActivity();
+    let calls = 0;
+    let stopped = false;
+    const probe = async condition => ({ condition, rttMs: ++calls });
+    const pending = hooks.runLoadedLatencyProbes('download', 1, activity, probe, () => stopped);
+    const token = activity.begin();
+    await Promise.resolve(); // Let the waiting probe start.
+    await Promise.resolve(); // Let it record the echo before the body drains.
+    activity.end(token);
+    stopped = true;
+    const samples = await pending;
+    assert.equal(calls, 1);
+    assert.equal(samples[0].loadOverlapped, true);
+}
+
+async function testLoadedProbeWaitCleanup() {
+    const activity = hooks.createLoadActivity();
+    const controller = new AbortController();
+    const aborted = activity.waitActive(1000, controller.signal);
+    controller.abort();
+    await assert.rejects(aborted, { name: 'AbortError' });
+    await assert.rejects(activity.waitActive(1), /Timed out/);
+
+    const waiting = activity.waitActive();
+    activity.stopWaiting();
+    await assert.rejects(waiting, /window ended/);
+
+    // The window can close between the wakeup and the probe continuation.
+    let stopped = false;
+    let sent = 0;
+    const pending = hooks.runLoadedLatencyProbes('download', 5, activity,
+        async () => { sent++; return { rttMs: 1 }; }, () => stopped);
+    const token = activity.begin();
+    stopped = true;
+    await assert.rejects(pending, /0\/5 continuously-overlapped/);
+    assert.equal(sent, 0);
+    activity.end(token);
+}
+
 async function testLoadedProbeRejectsGapSpanningSample() {
     const activity = hooks.createLoadActivity();
     let token = activity.begin(true);
@@ -342,6 +384,8 @@ async function main() {
     await testSharedStatistics();
     await testBoundedWindowPlans();
     await testStreamingUploadBodyIsExactAndBounded();
+    await testLoadedProbeStartsOnBodyArrival();
+    await testLoadedProbeWaitCleanup();
     await testLoadedProbeRejectsGapSpanningSample();
     await testLoadedProbeAcceptsQuorumWhenWindowStops();
     await testWindowRepeatsOnlyBoundedRequests();
