@@ -97,8 +97,8 @@ type Config struct {
 	TurnRealm   string
 	MaxTurnTTL  int64
 
-	// EmbeddedTurn enables the built-in TURN server. It is opt-in and defaults
-	// to loopback unless netspeedd has a specific HTTP listen IP.
+	// EmbeddedTurn runs the built-in relay over UDP and, by default, TCP.
+	// External ICE servers replace the default relay.
 	EmbeddedTurn         bool
 	EmbeddedTurnTCP      bool
 	EmbeddedTurnTCPURL   string // Populated after binding, like EmbeddedTurnPort.
@@ -140,7 +140,8 @@ func Default() *Config {
 		MaxReportBodyBytes:              defaultReportBodyBytes,
 		EnableMetrics:                   false,
 		MaxTurnTTL:                      600,
-		EmbeddedTurn:                    false,
+		EmbeddedTurn:                    true,
+		EmbeddedTurnTCP:                 true,
 		EmbeddedTurnAddr:                "127.0.0.1:3478",
 		EmbeddedTurnMaxMbps:             100,
 		TurnRealm:                       "netspeed",
@@ -258,12 +259,18 @@ func ApplyEnv(cfg *Config) error {
 	setStringEnv(&cfg.TurnRealm, "NETSPEEDD_TURN_REALM")
 	if servers, ok := splitEnv("NETSPEEDD_TURN_SERVERS"); ok {
 		cfg.TurnServers = servers
+		if len(servers) > 0 {
+			cfg.EmbeddedTurn = false
+		}
 	}
 	if err := setInt64Env(&cfg.MaxTurnTTL, "NETSPEEDD_MAX_TURN_TTL", positive); err != nil {
 		return err
 	}
 	if err := setBoolEnv(&cfg.EmbeddedTurn, "NETSPEEDD_EMBEDDED_TURN"); err != nil {
 		return err
+	}
+	if !cfg.EmbeddedTurn {
+		cfg.EmbeddedTurnTCP = false
 	}
 	if err := setBoolEnv(&cfg.EmbeddedTurnTCP, "NETSPEEDD_EMBEDDED_TURN_TCP"); err != nil {
 		return err

@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-func TestDefaultConfigurationIsValidAndTURNIsOptIn(t *testing.T) {
+func TestDefaultConfigurationEnablesEmbeddedTURN(t *testing.T) {
 	cfg := Default()
-	if cfg.EmbeddedTurn {
-		t.Fatal("embedded TURN must be opt-in")
+	if !cfg.EmbeddedTurn || !cfg.EmbeddedTurnTCP {
+		t.Fatal("embedded TURN should listen on UDP and TCP by default")
 	}
 	if cfg.EmbeddedTurnAddr != "127.0.0.1:3478" {
 		t.Fatalf("embedded TURN address=%q; want loopback", cfg.EmbeddedTurnAddr)
@@ -56,6 +56,7 @@ func TestValidateAllowsCustomEmbeddedTURNSecret(t *testing.T) {
 
 func TestValidateAllowsSTUNOnlyConfiguration(t *testing.T) {
 	cfg := Default()
+	cfg.EmbeddedTurn, cfg.EmbeddedTurnTCP = false, false
 	cfg.TurnServers = []string{"stun:stun.example.test:3478", "stuns:stun.example.test:5349"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("STUN-only validation: %v", err)
@@ -64,6 +65,7 @@ func TestValidateAllowsSTUNOnlyConfiguration(t *testing.T) {
 
 func TestValidateRequiresSecretForExternalTURN(t *testing.T) {
 	cfg := Default()
+	cfg.EmbeddedTurn, cfg.EmbeddedTurnTCP = false, false
 	cfg.TurnServers = []string{"stun:stun.example.test:3478", "turn:turn.example.test:3478?transport=udp"}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "TURN_SECRET") {
 		t.Fatalf("validation error=%v; want secret requirement", err)
@@ -115,6 +117,7 @@ func TestValidateRequiresTwoPerClientTransferSlots(t *testing.T) {
 
 func TestValidateRejectsOrphanTURNSecret(t *testing.T) {
 	cfg := Default()
+	cfg.EmbeddedTurn, cfg.EmbeddedTurnTCP = false, false
 	cfg.TurnSecret = "0123456789abcdef"
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "without any TURN servers") {
 		t.Fatalf("validation error=%v; want orphan TURN secret rejection", err)
@@ -197,19 +200,39 @@ func TestValidateRejectsOriginWithPath(t *testing.T) {
 	}
 }
 
-func TestEmbeddedTurnTCPRequiresOptIn(t *testing.T) {
-	cfg := Default()
-	if cfg.EmbeddedTurnTCP {
-		t.Fatal("embedded TURN TCP must be opt-in")
-	}
-	cfg.EmbeddedTurnTCP = true
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("TCP fallback enabled without an embedded relay")
-	}
-	t.Setenv("NETSPEEDD_EMBEDDED_TURN", "true")
-	t.Setenv("NETSPEEDD_EMBEDDED_TURN_TCP", "true")
-	cfg, err := FromEnv()
-	if err != nil || !cfg.EmbeddedTurnTCP {
-		t.Fatalf("embedded TURN TCP environment setting failed: %v", err)
+func TestEmbeddedTURNEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name, servers, embedded, tcp string
+		wantRelay, wantTCP, invalid  bool
+	}{
+		{"both", "", "", "", true, true, false},
+		{"udp only", "", "", "false", true, false, false},
+		{"off", "", "false", "", false, false, false},
+		{"no relay for TCP", "", "false", "true", false, true, true},
+		{"external", "turn:example.org", "", "", false, false, false},
+		{"explicit conflict", "turn:example.org", "true", "", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("NETSPEEDD_TURN_SERVERS", tc.servers)
+			if tc.servers != "" {
+				t.Setenv("NETSPEEDD_TURN_SECRET", "0123456789abcdef")
+			}
+			if tc.embedded != "" {
+				t.Setenv("NETSPEEDD_EMBEDDED_TURN", tc.embedded)
+			}
+			if tc.tcp != "" {
+				t.Setenv("NETSPEEDD_EMBEDDED_TURN_TCP", tc.tcp)
+			}
+			cfg, err := FromEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.EmbeddedTurn != tc.wantRelay || cfg.EmbeddedTurnTCP != tc.wantTCP {
+				t.Fatalf("embedded=%t tcp=%t", cfg.EmbeddedTurn, cfg.EmbeddedTurnTCP)
+			}
+			if err := cfg.Validate(); (err != nil) != tc.invalid {
+				t.Fatalf("validation error=%v, want invalid=%t", err, tc.invalid)
+			}
+		})
 	}
 }

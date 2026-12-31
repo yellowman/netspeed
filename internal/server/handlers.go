@@ -441,7 +441,7 @@ type TurnCredentialsResponse struct {
 	Credential string   `json:"credential"`
 	TTLSec     int64    `json:"ttlSec"`
 	Servers    []string `json:"servers"`
-	// Keep the opt-in browser fallback out of the UDP clients' server list.
+	// Keep the browser TCP fallback out of the UDP clients' server list.
 	TCPFallback string `json:"tcpFallback,omitempty"`
 	Realm       string `json:"realm"`
 }

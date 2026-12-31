@@ -27,8 +27,8 @@ is not configured:
 | WebRTC offer JSON body | 128 KiB |
 | packet-report JSON body | 16 KiB |
 | maximum TURN credential lifetime | 600 seconds |
-| embedded TURN | disabled |
-| embedded TURN listen address when enabled | specific HTTP listen IP or loopback, UDP 3478 |
+| embedded TURN | enabled with UDP and TCP |
+| embedded TURN listen address | specific HTTP listen IP or loopback, UDP and TCP 3478 |
 | embedded TURN combined UDP ceiling | 100 Mbps |
 | Prometheus metrics | disabled |
 
@@ -249,9 +249,10 @@ per-client token bucket. The endpoint supports two configurations:
   credential. Requested lifetime is clamped to 60 seconds through
   `NETSPEEDD_MAX_TURN_TTL`.
 
-Embedded TURN is opt-in. If neither TURN address option is set, an explicit
+Embedded TURN starts by default. Use `-embedded-turn=false` to disable both
+listeners or `-turn-tcp=false` for UDP only. If neither TURN address option is set, an explicit
 numeric unicast HTTP bind selects that same address for listening and
-advertising on UDP 3478. This includes private LAN addresses. Wildcards
+advertising on UDP and TCP 3478. This includes private LAN addresses. Wildcards
 and hostnames keep the loopback default. Request headers never select the
 listener. When the advertised IP and concrete non-loopback bind IP match,
 the relay only accepts peer permissions for that IP.
@@ -260,7 +261,6 @@ To keep TURN local even with a non-loopback HTTP bind, use this command.
 
 ```bash
 ./netspeedd \
-  -embedded-turn \
   -embedded-turn-addr 127.0.0.1:3478
 ```
 
@@ -269,7 +269,6 @@ Custom non-loopback listeners require an explicit advertised relay IP.
 ```bash
 NETSPEEDD_TURN_SECRET='at-least-16-random-bytes' \
   ./netspeedd \
-  -embedded-turn \
   -embedded-turn-addr 0.0.0.0:3478 \
   -embedded-turn-ip 198.51.100.20 \
   -embedded-turn-max-mbps 100
@@ -281,13 +280,12 @@ realm, expiry, and maximum future lifetime. Its UDP socket applies one combined
 inbound/outbound byte token bucket and exposes accepted and rejected byte
 counters through metrics.
 
-Embedded TURN and user-configured external ICE server URLs are mutually
-exclusive. A TURN URL without a shared secret, an orphaned shared secret, an
+External ICE server URLs replace the default embedded listener. Explicitly
+selecting both modes is invalid. A TURN URL without a shared secret, an orphaned shared secret, an
 invalid URL scheme, a short secret, or a non-loopback embedded listener without
 an advertised IP fails startup validation.
 
-With `-embedded-turn-tcp` the daemon also accepts TURN over TCP at the
-same address and port. Startup fails if either socket cannot bind. Both
+By default, the daemon accepts TURN over TCP at the same address and port. Startup fails if either socket cannot bind. Both
 transports share the credential rules, permission checks and combined byte
 budget. Exceeding that budget closes a TCP stream. The UDP metrics still
 count only UDP traffic. TCP connections have a separate admission count
@@ -354,9 +352,9 @@ Metrics are process-local and reset on restart.
 | `-turn-secret` | `NETSPEEDD_TURN_SECRET` | shared HMAC secret for TURN URLs |
 | `-turn-realm` | `NETSPEEDD_TURN_REALM` | `netspeed` |
 | none | `NETSPEEDD_MAX_TURN_TTL` | 600 seconds |
-| `-embedded-turn` | `NETSPEEDD_EMBEDDED_TURN` | false |
-| `-embedded-turn-tcp` | `NETSPEEDD_EMBEDDED_TURN_TCP` | false, requires embedded TURN |
-| `-embedded-turn-addr` | `NETSPEEDD_EMBEDDED_TURN_ADDR` | specific HTTP listen IP or loopback, UDP 3478 |
+| `-embedded-turn` | `NETSPEEDD_EMBEDDED_TURN` | true unless external ICE servers are configured |
+| `-turn-tcp`, `-embedded-turn-tcp` | `NETSPEEDD_EMBEDDED_TURN_TCP` | true when embedded TURN is enabled |
+| `-embedded-turn-addr` | `NETSPEEDD_EMBEDDED_TURN_ADDR` | specific HTTP listen IP or loopback, UDP and TCP 3478 |
 | `-embedded-turn-ip` | `NETSPEEDD_EMBEDDED_TURN_PUBLIC_IP` | required for custom non-loopback listener |
 | `-embedded-turn-max-mbps` | `NETSPEEDD_EMBEDDED_TURN_MAX_MBPS` | 100 Mbps combined across enabled transports |
 

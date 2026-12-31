@@ -210,10 +210,11 @@ func startDaemon(t *testing.T, root, binary string, embeddedTURN bool) *daemonPr
 	}
 	if embeddedTURN {
 		args = append(args,
-			"--embedded-turn",
 			"--embedded-turn-addr", "127.0.0.1:0",
 			"--embedded-turn-max-mbps", "1000",
 		)
+	} else {
+		args = append(args, "--embedded-turn=false")
 	}
 	command := exec.Command(binary, args...)
 	command.Dir = root

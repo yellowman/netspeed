@@ -25,7 +25,7 @@ module.exports = {
             '--max-transfers 64',
             '--max-client-transfers 16',
             '--client-quota-bytes 0',
-            ...(testTurn ? ['--embedded-turn', '--embedded-turn-tcp', '--embedded-turn-addr 127.0.0.1:0'] : [])
+            testTurn ? '--embedded-turn-addr 127.0.0.1:0' : '--embedded-turn=false'
         ].join(' '),
         cwd: path.resolve(__dirname, '..', '..'),
         url: 'http://127.0.0.1:18765/health',

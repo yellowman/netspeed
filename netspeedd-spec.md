@@ -44,9 +44,9 @@ not queued.
 surface with `Authorization: Bearer`. `/health` stays public. `/metrics` is
 opt-in and requires its own token or the access token. Forwarded client
 addresses are accepted only from `NETSPEEDD_TRUSTED_PROXY_CIDRS` and malformed
-chains are ignored. Embedded TURN is disabled by default. When enabled it
+chains are ignored. Embedded TURN defaults to UDP and TCP on port 3478. It
 uses a specific numeric HTTP bind IP or falls back to loopback. A custom
-non-loopback listener requires an advertised IP and a positive UDP rate
+non-loopback listener requires an advertised IP and a positive aggregate rate
 ceiling. See `SERVICE_HARDENING.md` for the complete status and configuration
 contract.
 
@@ -808,12 +808,12 @@ and adds:
   1. **STUN-only configuration**
      - one or more `stun:`/`stuns:` URLs;
      - no shared secret or username/credential is required.
-  2. **embedded TURN server** (opt-in)
-     - disabled by default. Without TURN address options, bind and advertise
-       the numeric unicast HTTP listen IP on UDP 3478 or use `127.0.0.1:3478`
+  2. **embedded TURN server** (default)
+     - use `-embedded-turn=false` to disable both listeners or `-turn-tcp=false` for UDP only. Without TURN address options, bind and advertise
+       the numeric unicast HTTP listen IP on UDP and TCP 3478 or use `127.0.0.1:3478`
        for wildcard and hostname HTTP binds.
      - a custom non-loopback listener requires an explicit advertised relay IP;
-     - credentials are short-lived and the UDP socket has a combined byte-rate ceiling;
+     - credentials are short-lived and the UDP and TCP listeners share a combined byte-rate ceiling;
      - a random process-lifetime secret is generated when none is supplied.
   3. **external TURN server** (e.g. coturn)
      - example addresses:

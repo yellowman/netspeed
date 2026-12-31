@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/transport/v5/stdnet"
 	pionturn "github.com/pion/turn/v5"
 
 	"github.com/yellowman/netspeed/internal/telemetry"
@@ -105,7 +106,11 @@ func New(cfg Config) (*Server, error) {
 	if relayIP.To4() == nil {
 		relayBindAddress = "::"
 	}
+	// The bind and advertised addresses are explicit. The standard socket
+	// operations need no interface cache. Enumerating interfaces here would
+	// prevent startup in sandboxes that allow sockets but restrict netlink.
 	relayAddressGenerator := &pionturn.RelayAddressGeneratorStatic{
+		Net:          &stdnet.Net{},
 		RelayAddress: relayIP,
 		Address:      relayBindAddress,
 	}

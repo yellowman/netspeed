@@ -24,11 +24,6 @@ func TestEmbeddedTURNFollowsHTTPBind(t *testing.T) {
 			cfg := config.Default()
 			cfg.ListenAddr = tc.listen
 			useHTTPAddressForTURN(cfg)
-			if cfg.EmbeddedTurn || cfg.EmbeddedTurnAddr != "127.0.0.1:3478" || cfg.EmbeddedTurnPublicIP != "" {
-				t.Fatal("unexpected TURN configuration before opt-in")
-			}
-			cfg.EmbeddedTurn = true
-			useHTTPAddressForTURN(cfg)
 			if cfg.EmbeddedTurnAddr != tc.addr || cfg.EmbeddedTurnPublicIP != tc.advertised {
 				t.Fatalf("TURN bind %q, advertised %q", cfg.EmbeddedTurnAddr, cfg.EmbeddedTurnPublicIP)
 			}
@@ -36,5 +31,15 @@ func TestEmbeddedTURNFollowsHTTPBind(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestDisabledTURNDoesNotFollowHTTPBind(t *testing.T) {
+	cfg := config.Default()
+	cfg.ListenAddr = "192.0.2.2:8080"
+	cfg.EmbeddedTurn, cfg.EmbeddedTurnTCP = false, false
+	useHTTPAddressForTURN(cfg)
+	if cfg.EmbeddedTurnAddr != "127.0.0.1:3478" || cfg.EmbeddedTurnPublicIP != "" {
+		t.Fatal("disabled relay inferred a public bind")
 	}
 }

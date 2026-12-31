@@ -98,8 +98,8 @@ capabilities
 - Forwarded client addresses are trusted only through configured proxy CIDRs.
   JSON control bodies are type-checked, size-bounded, and restricted to one
   value without trailing data.
-- Embedded TURN is opt-in, follows a specific HTTP listen IP, and is
-  bandwidth-limited. Prometheus metrics are opt-in and separately protectable.
+- Embedded TURN runs by default on UDP and TCP, follows a specific HTTP
+  listen IP, and shares a bandwidth limit across both transports. Prometheus metrics are opt-in and separately protectable.
 
 ### HTTP and deployment
 
@@ -135,10 +135,11 @@ development, `-web-dir ./web` or `NETSPEEDD_WEB_DIR` overrides the entire
 bundled site. An older directory will serve an older page.
 
 The daemon runs quietly by default. Add `-log` for request and service
-logs on stderr. Startup and shutdown failures remain visible. TURN is a
-separate option. Use `netspeedd -embedded-turn` for a browser on the same
-machine or `netspeedd -listen 192.0.2.2:8080 -embedded-turn` for a remote
-browser. Substitute the actual IP of the server and allow UDP 3478.
+logs on stderr. Startup and shutdown failures remain visible.
+Embedded TURN listens on UDP and TCP by default. For a remote browser,
+run `netspeedd -listen 192.0.2.2:8080` with the server's actual IP and allow
+UDP and TCP on port 3478. Use `-turn-tcp=false` for UDP only or
+`-embedded-turn=false` to disable both listeners.
 
 For ISP names, supply a local MaxMind ASN database with
 `-geoip-asn-db /path/to/GeoLite2-ASN.mmdb`. The server looks up the client
@@ -383,7 +384,7 @@ measurement work.
 | WebRTC offer rate | 12/minute, burst 4 |
 | ICE/TURN configuration rate | 60/minute, burst 10 |
 | offer/report JSON bodies | 128 KiB / 16 KiB |
-| embedded TURN | disabled |
+| embedded TURN | UDP and TCP on port 3478 by default |
 | metrics | disabled and token-required |
 
 `/meta` advertises the per-client transfer ceiling. The CLI and browser scale
@@ -410,38 +411,38 @@ returned STUN list. External TURN URLs require `NETSPEEDD_TURN_SECRET`.
 Credentials are random,
 short-lived, and capped at 600 seconds by default.
 
-Embedded TURN is opt-in. With a specific IPv4 or IPv6 address in `-listen`
-or `NETSPEEDD_LISTEN_ADDR`, the daemon binds UDP 3478 on that address and
+Embedded TURN starts by default. With a specific IPv4 or IPv6 address in `-listen`
+or `NETSPEEDD_LISTEN_ADDR`, the daemon binds UDP and TCP port 3478 on that address and
 advertises it to the browser. No separate TURN settings are needed when
 that address is directly reachable from the client.
 
 ```bash
-./bin/netspeedd -listen 192.0.2.2:8080 -embedded-turn
+./bin/netspeedd -listen 192.0.2.2:8080
 ```
 
-**Upgrade note.** This opens UDP 3478 on the named interface for existing
-commands that pair a specific HTTP listen IP with `-embedded-turn`. To keep
+**Upgrade note.** A numeric HTTP bind also opens UDP and TCP 3478 on that
+interface. If either enabled port is in use, startup fails. To keep
 the relay local, explicitly bind it to loopback. With an HTTP wildcard
 (`:8080`, `0.0.0.0` or `::`) or a hostname, loopback remains the default.
 
 ```bash
-./bin/netspeedd -embedded-turn -embedded-turn-addr 127.0.0.1:3478
+./bin/netspeedd -embedded-turn-addr 127.0.0.1:3478
 ```
 
 Explicit TURN settings override automatic selection. For a custom
 non-loopback listener, specify both the bind address and the IP that
-clients can reach. There is a combined inbound/outbound UDP rate ceiling.
+clients can reach. There is a combined inbound/outbound rate ceiling across both transports.
 
 ```bash
 NETSPEEDD_TURN_SECRET='replace-with-at-least-16-random-bytes' \
   ./bin/netspeedd \
-  -embedded-turn \
   -embedded-turn-addr 0.0.0.0:3478 \
   -embedded-turn-ip 198.51.100.20 \
   -embedded-turn-max-mbps 100
 ```
 
-Embedded TURN and user-configured external ICE URLs cannot be enabled together.
+Configuring external ICE URLs replaces the default embedded relay. Explicitly
+enabling the embedded relay together with external URLs is a configuration error.
 The loopback example works only when the browser and relay run on the same
 machine. For remote browsers, advertise an address they can reach and allow
 UDP to the configured TURN port. Serving the page through an HTTP reverse
@@ -478,12 +479,10 @@ gathering state, error codes, relay events and relay candidates in the offer.
 It omits raw ICE events, addresses, SDP and credentials. When available,
 `dataChannelStats.relayProtocol` describes the browser-to-relay transport.
 
-For browsers that cannot gather a UDP relay, enable the optional TCP listener
-on the same IP and port. Allow TCP 3478 as well as UDP 3478 on that host.
-
-```bash
-./bin/netspeedd -listen 192.0.2.2:8080 -embedded-turn -embedded-turn-tcp
-```
+The TCP fallback listens on the same address and port. Both `-turn-tcp=false`
+and `-embedded-turn-tcp=false` disable it. The environment equivalents for
+disabling just TCP or the whole relay are `NETSPEEDD_EMBEDDED_TURN_TCP=false`
+and `NETSPEEDD_EMBEDDED_TURN=false`, respectively.
 
 The browser tries UDP first. Only if it cannot obtain a UDP candidate and
 the server advertises a fallback does it gather over TCP. It sends a single
@@ -491,7 +490,7 @@ offer and records both attempts in `packetLoss.ice` and
 `packetLoss.ice.tcpFallback`. The packet panel shows the TURN/TCP
 acknowledgement counts. TCP can recover dropped packets, so loss percentages
 stay null and packet loss remains unmeasured. Go and C keep the UDP server
-list. An existing UDP-only deployment needs no changes.
+list.
 
 If ICE completes with zero candidates and no error code, check whether the
 browser permits WebRTC UDP. In Chrome, look for `WebRtcIPHandling` in

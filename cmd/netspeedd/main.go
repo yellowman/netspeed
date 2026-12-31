@@ -23,6 +23,7 @@ import (
 )
 
 func main() {
+	defaults := config.Default()
 	var (
 		listenAddr         = flag.String("listen", "", "Listen address (default :8080)")
 		tlsCert            = flag.String("tls-cert", "", "TLS certificate file path; requires --tls-key")
@@ -62,15 +63,17 @@ func main() {
 		turnSecret         = flag.String("turn-secret", "", "TURN shared secret")
 		turnServers        = flag.String("turn-servers", "", "External STUN/TURN URLs (comma-separated)")
 		turnRealm          = flag.String("turn-realm", "", "TURN realm")
-		embeddedTurn       = flag.Bool("embedded-turn", false, "Enable embedded TURN server (opt-in)")
-		embeddedTurnTCP    = flag.Bool("embedded-turn-tcp", false, "Also accept browser TURN over TCP on the embedded TURN port")
-		embeddedTurnAddr   = flag.String("embedded-turn-addr", "", "Embedded TURN UDP address (default explicit HTTP listen IP or 127.0.0.1, port 3478)")
+		embeddedTurn       = flag.Bool("embedded-turn", defaults.EmbeddedTurn, "Use embedded TURN unless external ICE servers are configured")
+		embeddedTurnTCP    = flag.Bool("embedded-turn-tcp", defaults.EmbeddedTurnTCP, "Also accept browser TURN over TCP on the embedded TURN port")
+		embeddedTurnAddr   = flag.String("embedded-turn-addr", "", "Embedded TURN listen address (default explicit HTTP listen IP or 127.0.0.1, port 3478)")
 		embeddedTurnIP     = flag.String("embedded-turn-ip", "", "Advertised relay IP for a custom non-loopback TURN listener")
 		embeddedTurnMbps   = flag.Int64("embedded-turn-max-mbps", 0, "Embedded TURN combined rate ceiling")
 		webDir             = flag.String("web-dir", "", "Override the embedded web UI with files from this directory")
 		consoleLog         = flag.Bool("log", false, "Log daemon activity and requests to stderr")
 		showVersion        = flag.Bool("version", false, "Show version information")
 	)
+
+	flag.BoolVar(embeddedTurnTCP, "turn-tcp", defaults.EmbeddedTurnTCP, "Alias for -embedded-turn-tcp")
 
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "netspeedd - Speedtest backend server\n\nUsage: netspeedd [options]\n\nOptions:\n")
@@ -192,13 +195,19 @@ func main() {
 	setStringFlag(flagsSet, "turn-secret", &cfg.TurnSecret, *turnSecret)
 	if flagsSet["turn-servers"] {
 		cfg.TurnServers = splitCSV(*turnServers)
+		// External ICE replaces the default relay, never an explicit choice.
+		if _, explicit := os.LookupEnv("NETSPEEDD_EMBEDDED_TURN"); !explicit {
+			cfg.EmbeddedTurn = len(cfg.TurnServers) == 0
+		}
 	}
 	setStringFlag(flagsSet, "turn-realm", &cfg.TurnRealm, *turnRealm)
 	if flagsSet["embedded-turn"] {
 		cfg.EmbeddedTurn = *embeddedTurn
 	}
-	if flagsSet["embedded-turn-tcp"] {
+	if flagsSet["embedded-turn-tcp"] || flagsSet["turn-tcp"] {
 		cfg.EmbeddedTurnTCP = *embeddedTurnTCP
+	} else if _, explicit := os.LookupEnv("NETSPEEDD_EMBEDDED_TURN_TCP"); !explicit {
+		cfg.EmbeddedTurnTCP = cfg.EmbeddedTurn
 	}
 	setStringFlag(flagsSet, "embedded-turn-addr", &cfg.EmbeddedTurnAddr, *embeddedTurnAddr)
 	setStringFlag(flagsSet, "embedded-turn-ip", &cfg.EmbeddedTurnPublicIP, *embeddedTurnIP)
@@ -333,7 +342,7 @@ func formatURIHost(host string) string {
 
 // useHTTPAddressForTURN follows an explicit numeric HTTP bind only. A wildcard
 // or hostname does not identify an interface to publish to remote clients.
-// Never derive the UDP listener from a request Host or forwarding header.
+// Never derive the TURN listener from a request Host or forwarding header.
 func useHTTPAddressForTURN(cfg *config.Config) {
 	if !cfg.EmbeddedTurn {
 		return
