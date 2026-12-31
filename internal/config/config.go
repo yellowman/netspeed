@@ -108,7 +108,8 @@ type Config struct {
 	EmbeddedTurnMaxMbps  int64
 
 	// WebDir optionally replaces the built-in site with a directory on disk.
-	WebDir string
+	WebDir   string
+	LogoFile string // Optional site wordmark for Standard and Observatory.
 }
 
 // Default returns a Config with bounded public-service defaults.
@@ -281,6 +282,7 @@ func ApplyEnv(cfg *Config) error {
 		return err
 	}
 	setStringEnv(&cfg.WebDir, "NETSPEEDD_WEB_DIR")
+	setStringEnv(&cfg.LogoFile, "NETSPEEDD_LOGO")
 
 	return nil
 }

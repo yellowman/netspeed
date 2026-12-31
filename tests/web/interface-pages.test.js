@@ -26,6 +26,16 @@ for (const [pageName, variant] of [['index.html', 'standard'], ['alternate.html'
     }
     assert.doesNotMatch(bootstrap + styles, /[^\x00-\x7f]/);
     const html = render(variant);
+    const branded = render(variant, true);
+    assert.ok(!html.includes('img/site-logo'));
+    if (variant === 'phosphor') {
+        assert.equal(branded, html);
+        assert.match(html, /value="132" selected/);
+    } else {
+        assert.ok(html.includes('img/logo.svg') && html.includes('>NetSpeed</span>'));
+        assert.equal(branded.split('img/site-logo').length, 2);
+        assert.ok(!branded.includes('img/logo.svg') && !branded.includes('>NetSpeed</span>'));
+    }
     if (variant === 'phosphor') {
         assert.doesNotMatch(html, /[^\x00-\x7F]/, 'Phosphor UI fits the ASCII character set');
         assert.match(html, /aria-label="Not measured">-<\/span>/);

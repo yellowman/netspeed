@@ -8,7 +8,7 @@
     const standard = document.body.dataset.interface === 'standard';
     const phosphor = document.body.dataset.interface === 'phosphor';
     const dash = '-';
-    const separator = standard ? ', ' : ' | ';
+    const separator = phosphor ? ' | ' : ', ';
     const ellipsis = '...';
     const plusMinus = '+/-';
     const trendArrows = { stable: '=', improving: '^', degrading: 'v' };
@@ -496,7 +496,7 @@
             'connectionPath', 'webrtcConnectionBadge', 'webrtcProtocol', 'iceRtt', 'burstCount',
             'maxBurst', 'avgBurst', 'lossTypeBadge', 'overallScore', 'scoreGrade', 'scoreDescription']) {
             const node = document.getElementById(id);
-            if (standard && node?.closest('.measurement-content')) node.innerHTML = ph;
+            if (!phosphor && node?.closest('.measurement-content')) node.innerHTML = ph;
             else if (node) node.textContent = dash;
         }
         for (const id of ['sampleCountDetail', 'variabilityDetail', 'timingDetail', 'connectionDetail', 'confidenceBadge']) {
@@ -509,7 +509,7 @@
         }
         if (elements.confidenceWarnings) elements.confidenceWarnings.innerHTML = '';
         if (elements.lossTimeline) elements.lossTimeline.innerHTML = '';
-        if (standard) {
+        if (!phosphor) {
             elements.packetLossBadge.textContent = 'Not measured';
             elements.packetLossDetail.textContent = 'Directional delivery is measured separately from HTTP throughput.';
         }
@@ -1155,14 +1155,14 @@
             strokeWidth: 1.5, animate, samples, direction
         });
         const caption = container.closest('figure')?.querySelector('figcaption > span');
-        if (caption) caption.textContent = `${windows.length ? 'Load windows' : 'Transfer samples'} ${standard ? '(Mbps)' : '| Mbps'}`;
+        if (caption) caption.textContent = `${windows.length ? 'Load windows' : 'Transfer samples'} ${phosphor ? '| Mbps' : '(Mbps)'}`;
         updateTransferRange(direction, speeds);
     }
 
     function updateTransferRange(direction, samples) {
         const node = document.getElementById(`${direction}Range`);
         const valid = samples.filter(Number.isFinite);
-        if (node && valid.length) node.textContent = `${Math.min(...valid).toFixed(1)}${standard ? ' to ' : '-'}${Math.max(...valid).toFixed(1)} Mbps`;
+        if (node && valid.length) node.textContent = `${Math.min(...valid).toFixed(1)}${phosphor ? '-' : ' to '}${Math.max(...valid).toFixed(1)} Mbps`;
     }
 
     function updateTransportEvidence(evidence) {

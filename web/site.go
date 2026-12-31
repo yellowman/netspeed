@@ -29,6 +29,21 @@ type asset struct {
 	tag        string
 }
 
+func newAsset(data []byte) asset {
+	a := asset{data: data, tag: fmt.Sprintf(`"%x"`, sha256.Sum256(data))}
+	// Compress once, only for files a browser actually requests.
+	if len(data) > 1024 {
+		a.compressed = sync.OnceValue(func() []byte {
+			var buf bytes.Buffer
+			w, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+			_, _ = w.Write(data)
+			_ = w.Close()
+			return buf.Bytes()
+		})
+	}
+	return a
+}
+
 var assets = sync.OnceValue(func() map[string]asset {
 	site := make(map[string]asset)
 	err := fs.WalkDir(files, ".", func(name string, d fs.DirEntry, err error) error {
@@ -39,18 +54,7 @@ var assets = sync.OnceValue(func() map[string]asset {
 		if err != nil {
 			return err
 		}
-		a := asset{data: data, tag: fmt.Sprintf(`"%x"`, sha256.Sum256(data))}
-		// Compress once, only for files a browser actually requests.
-		if len(data) > 1024 {
-			a.compressed = sync.OnceValue(func() []byte {
-				var buf bytes.Buffer
-				w, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-				_, _ = w.Write(data)
-				_ = w.Close()
-				return buf.Bytes()
-			})
-		}
-		site["/"+name] = a
+		site["/"+name] = newAsset(data)
 		return nil
 	})
 	if err != nil {
@@ -88,11 +92,15 @@ func ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if name == "/" {
 		name = "/index.html"
 	}
+	a.serve(w, r, name, contentType(path.Ext(name)))
+}
+
+func (a asset) serve(w http.ResponseWriter, r *http.Request, name, kind string) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("ETag", a.tag)
-	h.Set("Content-Type", contentType(path.Ext(name)))
+	h.Set("Content-Type", kind)
 	data := a.data
 	if a.compressed != nil {
 		h.Add("Vary", "Accept-Encoding")

@@ -134,6 +134,12 @@ the binary. Rebuild the daemon after editing these assets. For live web
 development, `-web-dir ./web` or `NETSPEEDD_WEB_DIR` overrides the entire
 bundled site. An older directory will serve an older page.
 
+Pass `-logo ./brand.svg` or set `NETSPEEDD_LOGO` to replace the NetSpeed
+icon and name together on Standard and Observatory. The daemon reads the
+image at startup and serves it at `/img/site-logo`. It accepts SVG, PNG,
+JPEG, WebP and GIF. Restart after changing the file. Phosphor and the
+favicon keep their original branding.
+
 The daemon runs quietly by default. Add `-log` for request and service
 logs on stderr. Startup and shutdown failures remain visible.
 Embedded TURN listens on UDP and TCP by default. For a remote browser,
@@ -734,8 +740,8 @@ identify the selected provider, measurement contract, and packet topology.
 information hierarchy, and evidence-workspace specification for all three views.
 
 - **Standard** starts in dark mode and remembers your theme choice. The dial tracks stage completion. After a run, the connection ribbon separates HTTP throughput, latency probes, and the WebRTC packet path.
-- **Observatory** is a cooler, denser measurement workstation: compact readout, faint measurement grid, state-machine timeline, recessed inspector, and visible window ledger. Select a measurement or stage to inspect its evidence; hover a throughput chart or use its arrow/Home/End keys to inspect an exact recorded sample and its window strip.
-- **Phosphor** is a monochrome fixed-cell terminal with selectable **40/80/132 columns**, character plots, inverse-video controls, and F1–F4/Escape navigation. It defaults to 80 columns and shows endpoint coordinates locally without map tiles. It reflows on smaller screens instead of forcing horizontal scrolling. Its locally served [Glass TTY VT220 font](web/fonts/README.md) is a period reference, not a claim to emulate a particular machine.
+- **Observatory** uses the same navigation, theme and five readings as Standard. It keeps the seven test stages, window ledger and inspector in view. Select a measurement or stage to inspect its evidence. Hover over a throughput chart or use its arrow, Home and End keys to inspect a recorded sample.
+- **Phosphor** is a monochrome fixed-cell terminal with selectable **40/80/132 columns**, character plots, inverse-video controls, and F1–F4/Escape navigation. It starts at 132 columns, remembers your width selection and shows endpoint coordinates locally without map tiles. It reflows on smaller screens instead of forcing horizontal scrolling. Its locally served [Glass TTY VT220 font](web/fonts/README.md) is a period reference, not a claim to emulate a particular machine.
 - All three use `web/js/layout.js` for the shared semantic layout and `web/js/evidence.js` for the same six-section evidence workspace. Full JSON retains telemetry that does not yet have a dedicated figure.
 - Browser JSON exports preserve `measurementEvents`: client progress-callback observations with `observedAt` timestamps and an explicit `source`, not inferred server events. Observatory shows four recent observations; Overview exposes full history. Compact shared links do not contain this history. Charts and completed readings do not animate on page load.
 - The progressive rail consumes structured measurement outcomes. A skipped capability remains `unavailable`, a failed operation remains `failed`, and final analysis never blanket-marks earlier work successful.

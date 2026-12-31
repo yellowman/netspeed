@@ -71,7 +71,7 @@ const captures = [
   { html: 'index.html', file: 'standard-ready.png', ready: true, width: 1440, height: 900, clipHeight: 900 },
   { html: 'index.html', file: 'standard.png', width: 1440, height: 900, clipHeight: 1910 },
   { html: 'alternate.html', file: 'observatory.png', width: 1440, height: 2000, clipHeight: 2000 },
-  { html: 'phosphor.html', file: 'phosphor.png', width: 1440, height: 1200, clipHeight: 1120 }
+  { html: 'phosphor.html', file: 'phosphor.png', width: 1440, height: 1402, clipHeight: 1402 }
 ];
 
 const mimeTypes = new Map([

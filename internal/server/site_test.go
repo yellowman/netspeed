@@ -36,7 +36,7 @@ func TestStandaloneSite(t *testing.T) {
 			s.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 			return rec
 		}
-		for _, path := range []string{"/metrics", "/api/unknown", "/cdn-cgi/unknown", "/site.go", "/screenshots/standard.png", "/js/interface_contract.test.js"} {
+		for _, path := range []string{"/metrics", "/api/unknown", "/cdn-cgi/unknown", "/site.go", "/img/site-logo", "/screenshots/standard.png", "/js/interface_contract.test.js"} {
 			if r := get(path); r.Code != 404 {
 				t.Fatalf("unexpected %s status %d", path, r.Code)
 			}
@@ -118,6 +118,79 @@ func TestMetaAdvertisesTurnConfiguration(t *testing.T) {
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil || m.Configured == nil || *m.Configured != tc.enabled {
 			t.Fatal(tc.servers, err, rec.Body.String())
+		}
+	}
+}
+
+func TestSiteLogo(t *testing.T) {
+	const logo = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="24"><text y="20">ISP</text></svg>`
+	for _, mode := range []string{"embedded", "directory"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.LogoFile = filepath.Join(t.TempDir(), "private-file.svg")
+			if err := os.WriteFile(cfg.LogoFile, []byte(logo), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "directory" {
+				cfg.WebDir = t.TempDir()
+				for _, name := range []string{"index.html", "alternate.html", "phosphor.html"} {
+					if err := os.WriteFile(filepath.Join(cfg.WebDir, name), []byte(`<body class="from-disk">`+name), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			s, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if err := os.Remove(cfg.LogoFile); err != nil {
+				t.Fatal(err)
+			}
+			request := func(method, path, tag string) *httptest.ResponseRecorder {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(method, path, nil)
+				req.Header.Set("If-None-Match", tag)
+				s.httpServer.Handler.ServeHTTP(rec, req)
+				return rec
+			}
+			for _, path := range []string{"/?r=abc", "/alternate.html", "/phosphor.html"} {
+				r := request("GET", path, "")
+				html := r.Body.String()
+				if r.Code != 200 || strings.Contains(html, "data-custom-logo") != (path != "/phosphor.html") ||
+					strings.Contains(html, "private-file") || strings.Contains(html, "from-disk") != (mode == "directory") {
+					t.Fatal(path, r.Code, html)
+				}
+			}
+			const url = "/img/site-logo"
+			r := request("GET", url, "")
+			if r.Code != 200 || r.Body.String() != logo || r.Header().Get("Content-Type") != "image/svg+xml" ||
+				r.Header().Get("Content-Security-Policy") == "" || r.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatal(r.Code, r.Header())
+			}
+			tag := r.Header().Get("ETag")
+			if tag == "" || request("GET", url, tag).Code != 304 || request("POST", url, "").Code != 405 {
+				t.Fatal("invalid conditional response or method handling")
+			}
+			if head := request("HEAD", url, ""); head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("ETag") != tag {
+				t.Fatal(head.Code, head.Header())
+			}
+		})
+	}
+}
+
+func TestInvalidSiteLogo(t *testing.T) {
+	cfg := config.Default()
+	cfg.LogoFile = filepath.Join(t.TempDir(), "site.png")
+	for _, want := range []string{"read logo", "invalid logo"} {
+		if s, err := New(cfg); err == nil {
+			s.Close()
+			t.Fatal("accepted unusable logo")
+		} else if !strings.Contains(err.Error(), want) {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg.LogoFile, []byte("<html>not an image</html>"), 0600); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

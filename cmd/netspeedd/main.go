@@ -68,6 +68,7 @@ func main() {
 		embeddedTurnAddr   = flag.String("embedded-turn-addr", "", "Embedded TURN listen address (default explicit HTTP listen IP or 127.0.0.1, port 3478)")
 		embeddedTurnIP     = flag.String("embedded-turn-ip", "", "Advertised relay IP for a custom non-loopback TURN listener")
 		embeddedTurnMbps   = flag.Int64("embedded-turn-max-mbps", 0, "Embedded TURN combined rate ceiling")
+		logoFile           = flag.String("logo", "", "Logo image file replacing the NetSpeed wordmark on Standard and Observatory")
 		webDir             = flag.String("web-dir", "", "Override the embedded web UI with files from this directory")
 		consoleLog         = flag.Bool("log", false, "Log daemon activity and requests to stderr")
 		showVersion        = flag.Bool("version", false, "Show version information")
@@ -215,6 +216,7 @@ func main() {
 		cfg.EmbeddedTurnMaxMbps = *embeddedTurnMbps
 	}
 	setStringFlag(flagsSet, "web-dir", &cfg.WebDir, *webDir)
+	setStringFlag(flagsSet, "logo", &cfg.LogoFile, *logoFile)
 
 	_, turnAddrEnv := os.LookupEnv("NETSPEEDD_EMBEDDED_TURN_ADDR")
 	_, turnIPEnv := os.LookupEnv("NETSPEEDD_EMBEDDED_TURN_PUBLIC_IP")

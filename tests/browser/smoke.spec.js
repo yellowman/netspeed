@@ -162,7 +162,7 @@ test('Observatory inspects actual chart samples with keyboard and pointer input'
     await chart.focus();
     await page.keyboard.press('Home');
     await expect(chart).toHaveAttribute('data-selected-sample', '0');
-    await expect(page.locator('#downloadMeasurementStrip')).toContainText('window 1/2 | 5.3 Mbps | 1.0 MB | 4 flows | 12 req | 1500 ms');
+    await expect(page.locator('#downloadMeasurementStrip')).toContainText('window 1/2, 5.3 Mbps, 1.0 MB, 4 flows, 12 req, 1500 ms');
     await expect(page.locator('#inspectorContent')).toContainText('Selected window');
     await expect(page.locator('[data-measurement="throughput"][data-direction="download"]')).toHaveClass(/is-inspected/);
     await page.keyboard.press('End');
@@ -456,7 +456,7 @@ for (const path of ['/index.html', '/alternate.html', '/phosphor.html']) {
         await expect(notes.getByRole('listitem')).toHaveCount(2);
         const terminal = path === '/phosphor.html';
         await expect(notes.getByRole('heading')).toHaveText(terminal ? 'NOTES 2' : '2 measurement notes');
-        if (path === '/alternate.html') await expect(page.locator('.instrument-summary #measurementNotes')).toBeVisible();
+        if (path === '/alternate.html') await expect(page.locator('.measurement-layout + #measurementNotes')).toBeVisible();
         for (const [label, section] of [[terminal ? 'RTT' : 'Latency', 'latency'], [terminal ? 'LOSS' : 'Packet loss', 'packet']]) {
             const button = notes.getByRole('button', { name: `View ${label} details` });
             await button.press('Enter');
@@ -586,7 +586,7 @@ test('Phosphor keeps the README typeface and character cells from ready through 
     await page.evaluate(() => document.fonts.ready);
     expect(await page.evaluate(() => [...document.fonts].some(face =>
         face.family === 'GlassTTYVT220' && face.status === 'loaded'))).toBe(true);
-    await expect(page.locator('body')).toHaveAttribute('data-columns', '80');
+    await expect(page.locator('body')).toHaveAttribute('data-columns', '132');
     for (const selector of ['.empty-figure', '#terminalColumns', '#detailsWorkspace summary', '.evidence-table dd', '#rawEvidence']) {
         const cell = page.locator(selector).first();
         await expect(cell).toHaveCSS('font-size', '20px');

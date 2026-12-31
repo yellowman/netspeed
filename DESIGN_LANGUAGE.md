@@ -56,7 +56,7 @@ not require visually identical presentations.
 | Presentation | Material character |
 | --- | --- |
 | Standard | Soft, spacious, editorial; subtle depth, restrained illumination, large measurements, minimal chrome |
-| Observatory | Precise, dense, instrumented; cooler surfaces, harder edges, micro-grid, recessed evidence regions |
+| Observatory | Shared navigation and readings, compact stage history, persistent evidence inspector |
 | Phosphor | Monochrome, fixed-cell, terminal-native; character-grid geometry and period-computer restraint |
 
 Remove arbitrary decoration, then add intentional visual identity through
@@ -65,7 +65,7 @@ two memorable ideas, not a catalog of effects:
 
 - Standard: a coherent, softly illuminated result composition and a restrained
   connection ribbon.
-- Observatory: a gridded measurement plane with a recessed inspector, and a
+- Observatory: a stable measurement console with an inspector and a
   compact live evidence timeline.
 - Phosphor: a useful, coherent terminal throughout.
 
@@ -213,10 +213,9 @@ every effect in every region:
 | Standard | Soft radial blue/cyan lighting | A roughly 600–800 px bloom behind the main readings on wide screens, darker at the edges; no obvious gradient panel |
 | Standard | Subtle elevation and soft shadow | One result/action surface; the primary Run control uses the same material family, not a separate glossy treatment |
 | Standard | Restrained trace illumination and translucent fill | Primary throughput figures; related blue/cyan trace, roughly 4–7% area opacity and at most a tiny 1–2 px bloom |
-| Observatory | Faint measurement grid | Primary measurement/plot region; a 32 or 40 px micro-grid at roughly 2–3% opacity, with data axes separately labeled |
-| Observatory | Recessed surface and subtle inset shadow | Persistent evidence inspector; distinguish inspection from the measurement plane |
-| Observatory | Faint cyan selection wash and 2 px edge | Selected measurement/evidence target; retain a non-color selection indicator and update the inspector title |
-| Observatory | Small active-node illumination | The running timeline stage only; completed nodes dim without acquiring halos |
+| Observatory | Shared background and readout | Use Standard's theme, navigation and five fixed reading positions |
+| Observatory | Soft tonal surface | Separate the inspector from plots without a divider or inner scrollbar |
+| Observatory | Selection highlight | Show the selected stage and chart, with a matching inspector title |
 | Phosphor | Barely perceptible text bloom; optional faint scanlines | Terminal text/surface only; no gradients, elevated surfaces, or graphical chart glow |
 
 Standard has three effect families: hero lighting, result/action elevation, and
@@ -238,10 +237,9 @@ must work in idle, running, completed, unavailable, failed, light/dark, and
 reduced-motion states. Lighting is not a success indicator; contrast, labels,
 and focus must remain readable with effects removed.
 
-Standard uses a circular start control and a 14 px radius for the results panel. Observatory's
-measurement and inspection regions may use square or 2 px edges. Both share
-6 px button and 5 px small-control radii. Do not add capsule or pill shapes as
-decoration. Phosphor has square geometry and no container shadows.
+Standard keeps its circular start control. Both graphical pages use rounded
+navigation targets and action buttons. Phosphor has square geometry and no
+container shadows.
 
 ### Typography
 
@@ -385,53 +383,26 @@ composition rather than becoming additional focal points. The page should be
 recognizable as a premium network instrument, not a documentation site or a
 collection of colored boxes.
 
-### Observatory: dark precision laboratory
+### Observatory measurement console
 
-Observatory is a serious measurement workstation: denser, cooler, more technical,
-and visually more assertive than Standard. Think contemporary lab instrumentation
-or packet-analyzer software, not a neon science-fiction dashboard.
+Observatory shares the main page's wordmark, navigation, theme, typography
+and five reading positions. A custom logo replaces the entire wordmark in
+a fixed slot. Preserve the aspect ratio. Phosphor keeps its terminal banner.
 
-Observatory should possess a recognizable instrument-panel signature: cooler
-surfaces, precise grid geometry, recessed evidence regions, dense tabular
-information, and restrained active-state illumination.
+Keep the console still as a run starts, pauses, resumes and completes.
+Reserve space for the result actions, percentage, short status and observed
+stage times. Use text and a subtle background for the active stage.
+Keep the local clock separate from the recorded measurement time.
 
-It shares Standard's accent family, semantic colors, spacing units, type
-families, controls, and data hierarchy. It does not have to share identical
-surface values, region radii, or material treatment. Distinction comes from both
-evidence visibility and the structured, instrumented composition.
+On wide screens the plots and window ledger sit to the left of the inspector.
+On smaller screens the inspector follows the plots. Allow long fields to
+wrap and keep numeric columns aligned. Use a soft background on alternating
+rows and keep separator lines out of the console. Chart axes and ticks
+still identify actual scales.
 
-On wide screens, use a two-pane measurement area:
-
-```text
-Summary / primary measurements / actions
---------------------------------------------------------------
-Charts and current measurement     | Measurement inspector
-                                  | Transport and provenance
-                                  | Samples and counters
-                                  | Verification and limitations
---------------------------------------------------------------
-Sequence / recorded timings / measurement notes
-Full details and raw evidence
-```
-
-Selecting Download, Upload, Loaded latency, Packet delivery, or a stage updates
-the inspector in place. Do not spawn another decorative card. Retain a clear
-route from the inspector to the full detail section and raw evidence.
-
-Use harder-edged measurement regions, tighter spacing, precise axes/ticks, and
-faint grid lines confined to the primary measurement region. Keep the inspector
-slightly darker and recessed, like a built-in instrumentation bay, with one
-inset border and restrained shadow. Suitable dark-theme cues are
-`inset 0 1px 0 rgba(255,255,255,.03)` and
-`inset 1px 0 0 rgba(255,255,255,.02)`, not a large outer shadow.
-
-Selection can use a 2 px ice-cyan rule and faint background wash; the inspector
-title updates with the selected Download, Upload, or Latency context. Its rows
-use muted monospace labels and brighter monospace values in rigid columns.
-Nearly imperceptible alternating row shading is permissible, not mandatory.
-Align numeric columns, timestamps, and counters rigidly. Only display timestamps
-and counters backed by actual observations; the material language must never
-create fake instrumentation.
+Selecting a reading, chart or stage updates the inspector title and evidence
+in place. Keep a direct route to full details and raw evidence. Only display
+timestamps and counters backed by actual observations.
 
 Where samples support inspection, charts may expose a fine vertical crosshair
 and tiny value readout snapped to the nearest actual sample. Avoid a large
@@ -460,19 +431,11 @@ recorded timings. Its shared stage vocabulary is:
 | 06 Packet path | Packet delivery measurement and selected topology |
 | 07 Analysis | Result analysis and confidence evidence |
 
-This is a progress presentation, not a claim that loaded probes occur only
-after throughput stages. Timings and overlap must reflect actual engine events.
-Use checkmarks or explicit success text only for successful outcomes; show
-unavailable and failed states explicitly. Completing analysis must not turn
-earlier failures into successes.
-
-The rail should read as an event timeline and instrument state machine, not
-seven cards. Use a horizontal or vertical hairline with small circular nodes,
-aligned timings, labels, and observed values. Completed nodes dim; the active
-node brightens and may have the only subtle node glow. Failed nodes use semantic
-red plus a failure label. Historical outcomes remain readable. Inspection
-selection is distinct from live stage state: viewing a completed measurement
-must not make its timeline node appear to be running.
+The stage sequence summarizes progress. Loaded probes run alongside the
+directional throughput stages. Timings and overlap must reflect actual
+engine events. Label unavailable and failed stages explicitly. Completing
+analysis must preserve earlier outcomes. Selecting a completed measurement
+for inspection must leave the current running stage visible.
 
 The compact live evidence strip at the bottom of the measurement region shows
 only three or four recent recorded events, with full history in Details. For
@@ -492,13 +455,6 @@ the result/raw evidence; shared results without history say so. Keep this stream
 bounded visually and avoid auto-scrolling the page or announcing every event to
 assistive technology.
 
-Remove introductory design-philosophy copy from the page. The evidence itself
-should explain the instrument. No oversized glowing nodes, rainbow enclosures,
-or a separate futuristic graphic identity. The micro-grid/recessed inspector and
-evidence timeline are its two memorable ideas; crosshairs, selection edges, and
-window strips support them. Its visual richness comes from a coherent laboratory
-material language, not a different neon theme for every measurement.
-
 ### Phosphor: full VT220-era terminal
 
 Phosphor is a full monochrome terminal presentation, not a modern dashboard
@@ -511,7 +467,7 @@ commands, plots, detail tables, inspection sections, and footer. Browser-native
 semantics and accessibility remain underneath; modern web-dashboard chrome does
 not appear on top.
 
-- Offer 40, 80 and 132 columns, default to 80, and remember the user's choice.
+- Offer 40, 80 and 132 columns, default to 132, and remember the user's choice.
 - Budget the central data area in character cells, including rules and column
   gutters. Center it within the browser viewport instead of stretching rows.
 - Use 132 columns for more side-by-side evidence, not larger decoration.
@@ -634,8 +590,8 @@ measurement succeeded.
 
 Each note has a short subject that opens the corresponding evidence. Keep the
 reason visible and wrap long text within the readout. Standard centers the
-notes below the endpoints. Observatory places them inside the instrument
-readout, separated by a thin rule. At phone widths, stack subjects above
+notes below the endpoints. Observatory places them below the plots and inspector,
+before the observation stream. At phone widths, stack subjects above
 their explanations on both pages. Phosphor keeps the nine-cell label column,
 ASCII punctuation and fixed line spacing used by its network and server rows.
 
@@ -742,10 +698,8 @@ Review changes against these acceptance criteria:
   in place through startup, measurement, completion, and repeat runs. Use
   whitespace between readings and show progress on the dial. Keep the plots
   and observed connection paths below the overview.
-- Observatory has a precise measurement/evidence plane, recessed inspector,
-  aligned technical data, a bounded recorded-event timeline, and restrained
-  live-state illumination. Its density and visual richness serve useful
-  provenance, not decorative instrumentation.
+- Observatory keeps the console still across runs. It shows a responsive
+  evidence inspector, aligned technical data and recent recorded events.
 - Effects stay within the named presentation regions and reuse a small token
   vocabulary; Standard's Run control is the only tonal button exception and
   ordinary evidence remains flat. Each page has one or two memorable ideas, not

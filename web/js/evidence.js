@@ -3,9 +3,9 @@
     'use strict';
     const names = { overview: 'Overview', throughput: 'Throughput', latency: 'Latency', packet: 'Packet delivery', transport: 'Transport & verification', raw: 'Raw evidence' };
     const phosphor = root.document?.body?.dataset.interface === 'phosphor';
-    const separator = ' | ';
-    const standard = root.document?.body?.dataset.interface === 'standard';
-    const summarySeparator = standard ? ', ' : separator;
+    const separator = root.document?.body?.dataset.interface === 'alternate' ? ', ' : ' | ';
+    const graphical = ['standard', 'alternate'].includes(root.document?.body?.dataset.interface);
+    const summarySeparator = graphical ? ', ' : separator;
     const arrow = ' -> ';
     const dash = '-';
 
@@ -405,7 +405,7 @@
             table(node(`${direction}WindowEvidence`), samples, [['#', (_, i) => i + 1], ['Kind', s => s.sampleKind || s.profile], ['Bytes', s => s.sizeBytes ?? s.bytes], ['Duration ms', s => number(s.durationMs)], ['Mbps', s => number(s.mbps)], ['Workers', s => s.concurrency], ['Requests', s => s.requestCount]]);
             const counts = `${samples.filter(s => s.sampleKind === 'window').length} windows${summarySeparator}${samples.length} samples`;
             node(`${direction}EvidenceLine`).textContent = !samples.length ? 'View transfer evidence'
-                : standard ? `View evidence (${counts})` : `${counts}${separator}View evidence`;
+                : graphical ? `View evidence (${counts})` : `${counts}${separator}View evidence`;
         }
         for (const condition of ['unloaded', 'download', 'upload']) {
             const evidence = latencyEvidence(data, condition);
@@ -469,12 +469,14 @@
         if (columns) {
             const saved = localStorage.getItem('netspeed-terminal-columns');
             const apply = value => {
-                const valid = ['40', '80', '132'].includes(value) ? value : '80';
+                const valid = ['40', '80', '132'].includes(value) ? value : '132';
                 columns.value = valid; root.document.body.dataset.columns = valid;
-                localStorage.setItem('netspeed-terminal-columns', valid);
             };
             apply(saved);
-            columns.addEventListener('change', () => apply(columns.value));
+            columns.addEventListener('change', () => {
+                apply(columns.value);
+                localStorage.setItem('netspeed-terminal-columns', columns.value);
+            });
             const back = () => { node('detailsWorkspace').open = false; node('startTestBtn').focus(); };
             node('terminalBack').addEventListener('click', back);
             root.document.addEventListener('keydown', event => {

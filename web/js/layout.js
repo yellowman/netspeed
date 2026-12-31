@@ -45,12 +45,15 @@
 
     const githubLink = '<a href="https://github.com/yellowman/netspeed" target="_blank" rel="noopener">GitHub</a>';
 
-    function standardNav() {
+    function siteNav(variant, customLogo) {
+        const brand = customLogo
+            ? '<img class="site-logo" src="img/site-logo" alt="Speed test">'
+            : '<img src="img/logo.svg" alt="NetSpeed" width="56" height="40"><span aria-hidden="true">NetSpeed</span>';
         return `<header class="app-nav">
-            <a class="wordmark" href="index.html" data-interface-link="standard"><img src="img/logo.svg" alt="NetSpeed" width="56" height="40"><span aria-hidden="true">NetSpeed</span></a>
+            <a class="wordmark" href="index.html" data-interface-link="standard">${brand}</a>
             <nav aria-label="Presentation">
-                <a href="index.html" data-interface-link="standard" aria-current="page">Speed test</a>
-                <a href="alternate.html" data-interface-link="alternate">Observatory</a>
+                <a href="index.html" data-interface-link="standard"${variant === 'standard' ? ' aria-current="page"' : ''}>Speed test</a>
+                <a href="alternate.html" data-interface-link="alternate"${variant === 'alternate' ? ' aria-current="page"' : ''}>Observatory</a>
                 <a href="phosphor.html" data-interface-link="phosphor">Phosphor</a>
             </nav>
             <div class="nav-tools">
@@ -153,18 +156,51 @@
 
     function instrumentReadout() {
         const readings = [
-            ['Download', 'downloadSpeed', 'Mbps', 'downloadUnit', 'throughput', 'data-direction="download"'],
-            ['Upload', 'uploadSpeed', 'Mbps', 'uploadUnit', 'throughput', 'data-direction="upload"'],
-            ['Unloaded latency', 'latencyValue', 'ms', '', 'latency', 'data-condition="unloaded"'],
-            ['Jitter', 'jitterValue', 'ms', '', 'latency', 'data-condition="unloaded"'],
-            ['Packet loss', 'packetLossValue', '%', 'packetLossUnit', 'packet', '']
+            ['Download', 'downloadSpeed', 'Mbps', 'downloadUnit', 'throughput', 'data-direction="download"', 'download'],
+            ['Upload', 'uploadSpeed', 'Mbps', 'uploadUnit', 'throughput', 'data-direction="upload"', 'upload'],
+            ['Unloaded latency', 'latencyValue', 'ms', '', 'latency', 'data-condition="unloaded"', 'latency'],
+            ['Jitter', 'jitterValue', 'ms', '', 'latency', 'data-condition="unloaded"', 'jitter'],
+            ['Packet loss', 'packetLossValue', '%', 'packetLossUnit', 'packet', '', 'loss']
         ];
-        return `<dl class="instrument-readout" aria-label="Measurement readout">${readings.map(([label, id, unit, unitId, section, attributes]) => `<div class="metric"><dt><button class="figure-selection" data-inspect="${section}" ${attributes} aria-pressed="false">${label}</button></dt><dd class="metric-reading">${value(id)}<span class="metric-unit" ${unitId ? `id="${unitId}"` : ''}>${unit}</span></dd></div>`).join('')}</dl>`;
+        return `<dl class="instrument-readout" aria-label="Measurement readout">${readings.map(([label, id, unit, unitId, section, attributes, name]) => `
+            <div class="metric" data-metric="${name}">
+                <dt><button class="figure-selection" data-inspect="${section}" ${attributes} aria-pressed="false">${icon(name)}${label}</button></dt>
+                <dd class="metric-reading">${value(id)}<span class="metric-unit" ${unitId ? `id="${unitId}"` : ''}>${unit}</span></dd>
+            </div>`).join('')}</dl>`;
     }
 
-    function throughput(direction, title, standard) {
+    function observatoryHeader() {
+        return `<section class="result-header" aria-labelledby="resultTitle">
+            <div class="result-heading">
+                <h1 id="resultTitle">Measurement console</h1>
+                <time data-live-clock aria-label="Local time"></time>
+            </div>
+            <div class="result-context">
+                <span>${icon('server')}<span id="serverLocation">Finding server...</span></span>
+                <span>${icon('network')}<span id="networkInfo">Finding network...</span></span>
+                <span id="testTimestamp">Not measured yet</span>
+            </div>
+            ${instrumentReadout()}
+            <div class="action-bar">
+                <div class="action-buttons">
+                    <button class="btn btn-primary" id="startTestBtn">${icon('play')}<span>Run test</span></button>
+                    <button class="btn btn-primary" id="pauseTestBtn" disabled>Pause</button>
+                    <button class="text-button" data-open-evidence="overview">View details</button>
+                    <button class="text-button" id="shareBtn" disabled>${icon('share')}Share result</button>
+                    <button class="text-button" id="downloadResultsBtn" disabled>${icon('save')}Export JSON</button>
+                </div>
+                <div class="progress-inline" id="progressContainer">
+                    <div class="result-state"><span data-stage-label>Ready</span><span data-progress-percent>0%</span></div>
+                    <span id="progressStatus" role="status">Ready to test</span>
+                    <div class="progress-track"><div id="progressFill"></div></div>
+                </div>
+            </div>
+        </section>`;
+    }
+
+    function throughput(direction, title, graphical) {
         return `<figure class="measurement-figure" data-measurement="throughput" data-direction="${direction}">
-            <figcaption><h3><button class="figure-selection" data-inspect="throughput" data-direction="${direction}">${title}</button></h3><span>Transfer samples ${standard ? '(Mbps)' : '| Mbps'}</span></figcaption>
+            <figcaption><h3><button class="figure-selection" data-inspect="throughput" data-direction="${direction}">${title}</button></h3><span>Transfer samples ${graphical ? '(Mbps)' : '| Mbps'}</span></figcaption>
             <div class="throughput-plot" id="${direction}Sparkline" role="group" aria-label="${title} transfer rates"><span class="empty-figure">Awaiting measurement</span></div>
             <p class="measurement-strip" id="${direction}MeasurementStrip" hidden></p>
             <div class="figure-summary"><span>${value(`${direction}Sustained`)} sustained</span><span id="${direction}Range">-</span></div>
@@ -214,31 +250,38 @@
             <section><h3>Confidence</h3><span id="confidenceBadge">Not measured</span><dl class="evidence-table confidence-evidence">${[['Samples', 'sampleCount'], ['Variability', 'variability'], ['Timing', 'timing'], ['Loaded overlap', 'connection']].map(([label, id]) => `<div><dt><span id="${id}Icon" class="confidence-icon" aria-hidden="true"></span>${label}</dt><dd id="${id}Detail">Not measured</dd></div>`).join('')}</dl><div class="confidence-warnings" id="confidenceWarnings"></div><button class="text-button" id="learnMoreBtn">Measurement methodology</button></section></div>`;
     }
 
-    function render(variant = 'standard') {
+    function render(variant = 'standard', customLogo = false) {
         if (!['standard', 'alternate', 'phosphor'].includes(variant)) throw new Error('Unknown presentation');
         const standard = variant === 'standard';
         const expert = variant === 'alternate';
         const terminal = variant === 'phosphor';
         const panels = { overview: overview(), throughput: throughputDetails(), latency: latencyDetails(), packet: packetDetails(), transport: transportDetails(), raw: '<div class="raw-actions"><button class="btn" id="copyEvidenceBtn" disabled>Copy JSON</button><button class="btn" id="downloadEvidenceBtn" disabled>Download JSON</button></div><p class="evidence-note">Full result, including capabilities, samples, rejected probes, and verification receipts. Shared links contain a compact subset.</p><pre id="rawEvidence" tabindex="0">No measurement yet.</pre>' };
         const html = `<div class="app-shell">
-            ${standard ? standardNav() : `<header class="app-nav"><a class="wordmark" href="index.html" data-interface-link="standard">${terminal ? 'NETSPEED / LINK ANALYZER' : '<img src="img/logo.svg" alt="">NetSpeed <span>Observatory</span>'}</a><div class="nav-tools"><time data-live-clock aria-label="Local time"></time>${terminal ? '<label class="terminal-width">Columns <select id="terminalColumns" aria-label="Terminal columns"><option value="40">40</option><option value="80" selected>80</option><option value="132">132</option></select></label>' : ''}<button class="text-button" id="themeToggle" aria-label="Toggle dark/light mode"><span class="theme-icon">Light</span> mode</button></div></header>`}
+            ${terminal ? `<header class="app-nav">
+                <a class="wordmark" href="index.html" data-interface-link="standard">NETSPEED / LINK ANALYZER</a>
+                <div class="nav-tools"><time data-live-clock aria-label="Local time"></time>
+                    <label class="terminal-width">Columns <select id="terminalColumns" aria-label="Terminal columns"><option value="40">40</option><option value="80">80</option><option value="132" selected>132</option></select></label>
+                    <button class="text-button" id="themeToggle" aria-label="Toggle dark/light mode"><span class="theme-icon">Light</span> mode</button>
+                </div>
+            </header>` : siteNav(variant, customLogo)}
             <main>
-                ${standard ? standardHeader() : `<section class="result-header" aria-labelledby="resultTitle">
-                    <div class="result-heading"><div><p class="presentation-label">${expert ? 'Observatory | Evidence mode' : 'Phosphor | Instrument mode'}</p><h1 id="resultTitle">${expert ? 'Measurement console' : 'Network performance'}</h1></div><div class="result-state"><span data-stage-label>Ready</span><span data-progress-percent>0%</span></div></div>
+                ${standard ? standardHeader() : expert ? observatoryHeader() : `<section class="result-header" aria-labelledby="resultTitle">
+                    <div class="result-heading"><div><p class="presentation-label">Phosphor | Instrument mode</p><h1 id="resultTitle">Network performance</h1></div><div class="result-state"><span data-stage-label>Ready</span><span data-progress-percent>0%</span></div></div>
                     <div class="result-context"><span id="serverLocation">Finding server...</span><span id="networkInfo">Finding network...</span><span id="testTimestamp">Not measured yet</span></div>
-                    ${expert ? `<div class="instrument-summary">${instrumentReadout()}${measurementNotes()}</div>` : terminalMetrics() + measurementNotes()}
+                    ${terminalMetrics()}${measurementNotes()}
                     <div class="action-bar"><div class="action-buttons"><button class="btn btn-primary" id="startTestBtn"><span>Run test</span></button><button class="btn" id="pauseTestBtn" disabled><span>Pause</span></button><button class="text-button" id="shareBtn" disabled>Share result</button><button class="text-button" id="downloadResultsBtn" disabled>Export JSON</button><button class="text-button" data-open-evidence="overview">View details</button></div><div class="progress-inline" id="progressContainer"><span id="progressStatus" role="status">Ready to test</span><div class="progress-track"><div id="progressFill"></div></div></div></div>
-                    ${terminal ? '<nav class="function-keys" aria-label="Terminal shortcuts"><button data-open-evidence="overview">F1 Details</button><button data-open-evidence="throughput">F2 Throughput</button><button data-open-evidence="latency">F3 Latency</button><button data-open-evidence="packet">F4 Packet</button><button id="terminalBack">Esc Back</button></nav>' : ''}
+                    <nav class="function-keys" aria-label="Terminal shortcuts"><button data-open-evidence="overview">F1 Details</button><button data-open-evidence="throughput">F2 Throughput</button><button data-open-evidence="latency">F3 Latency</button><button data-open-evidence="packet">F4 Packet</button><button id="terminalBack">Esc Back</button></nav>
                 </section>`}
                 <ol class="stage-rail progress-rail" aria-label="Measurement sequence">${stages.map(([stage, label, section], index) => `<li data-progress-stage="${stage}" data-label="${label}" data-outcome="pending"><button class="stage-select" data-inspect="${section}" ${stage === 'download' || stage === 'upload' ? `data-direction="${stage}"` : stage === 'latency' ? 'data-condition="unloaded"' : stage === 'loaded-latency' ? 'data-condition="download"' : ''} aria-pressed="false"><span class="stage-marker" aria-hidden="true">${index + 1}</span><b>${terminal ? terminalLabels[stage] || label : label}</b><span data-stage-state>Pending</span><time data-stage-time></time></button></li>`).join('')}</ol>
                 <div class="measurement-layout"><div class="measurement-content">
-                    <section class="measurement-section" aria-labelledby="throughputTitle"><div class="section-heading"><h2 id="throughputTitle">Throughput</h2><span>Payload rates across measured transfers</span></div><div class="throughput-grid">${throughput('download', 'Download', standard)}${throughput('upload', 'Upload', standard)}</div>
+                    <section class="measurement-section" aria-labelledby="throughputTitle"><div class="section-heading"><h2 id="throughputTitle">Throughput</h2><span>Payload rates across measured transfers</span></div><div class="throughput-grid">${throughput('download', 'Download', !terminal)}${throughput('upload', 'Upload', !terminal)}</div>
                         ${expert ? '<section class="acquisition-ledger" aria-labelledby="acquisitionTitle"><div class="section-heading"><h3 id="acquisitionTitle">Load-window ledger</h3><span>Aggregate payload / wall time</span></div><div id="acquisitionLedger">No load windows recorded.</div></section>' : ''}
                     </section>
-                    <section class="measurement-section" aria-labelledby="latencyTitle"><div class="section-heading"><h2 id="latencyTitle">Latency under load</h2><span>Median and distribution ${standard ? '(ms)' : '| ms'}</span></div><div class="latency-grid">${latency('unloaded', 'Unloaded')}${latency('download', 'During download')}${latency('upload', 'During upload')}</div></section>
+                    <section class="measurement-section" aria-labelledby="latencyTitle"><div class="section-heading"><h2 id="latencyTitle">Latency under load</h2><span>Median and distribution ${terminal ? '| ms' : '(ms)'}</span></div><div class="latency-grid">${latency('unloaded', 'Unloaded')}${latency('download', 'During download')}${latency('upload', 'During upload')}</div></section>
                     <section class="measurement-section measurement-ledger" aria-labelledby="deliveryTitle"><div class="section-heading"><h2 id="deliveryTitle"><button class="figure-selection" data-inspect="packet">Packet delivery</button></h2><span id="packetLossBadge">Not measured</span></div><p id="packetLossDetail">Directional delivery is measured separately from HTTP throughput.</p><dl class="delivery-summary">${row('Packets received', 'packetsReceived')}${row('Median RTT', 'rttMedian')}${row('p90 RTT', 'rttP90')}${row('Path', 'connectionPath')}</dl><button class="evidence-link text-button" data-open-evidence="packet">View packet and connection evidence</button></section>
                 </div><aside class="measurement-evidence evidence-inspector" aria-labelledby="inspectorTitle"><div class="section-heading">${expert ? '<p class="inspector-kicker">Measurement inspector</p>' : ''}<h2 id="inspectorTitle">${expert ? 'Download' : 'Overview'} / evidence</h2></div><div id="inspectorContent">Select a measurement or stage to inspect its evidence.</div><button class="text-button" id="inspectorDetailsBtn" data-open-evidence="${expert ? 'throughput' : 'overview'}">Open full details</button></aside></div>
-                ${expert ? '<section class="evidence-stream" aria-labelledby="streamTitle"><div class="section-heading"><h2 id="streamTitle">Observation stream</h2><span>Client callback times | <button class="text-button" data-open-evidence="overview">Full history</button></span></div><div id="recentEvents">Waiting for recorded observations.</div></section>' : ''}
+                ${expert ? measurementNotes(true) : ''}
+                ${expert ? '<section class="evidence-stream" aria-labelledby="streamTitle"><div class="section-heading"><h2 id="streamTitle">Observation stream</h2><span>Client callback times <button class="text-button" data-open-evidence="overview">Full history</button></span></div><div id="recentEvents">Waiting for recorded observations.</div></section>' : ''}
                 ${standard ? `
                     <section class="connection-ribbon" id="connectionRibbon" aria-label="Observed connection paths" hidden></section>
                     <p class="measurement-signature" id="measurementSignature" hidden></p>
@@ -250,7 +293,7 @@
                     ${sections.map(([id]) => `<section class="evidence-panel" id="panel-${id}" role="tabpanel" aria-labelledby="tab-${id}" tabindex="0" ${id === 'overview' ? '' : 'hidden'}>${panels[id]}</section>`).join('')}
                 </details>
             </main>
-            ${standard ? '' : `<footer class="app-footer"><nav aria-label="Presentation"><a href="index.html" data-interface-link="standard">Standard</a><a href="alternate.html" data-interface-link="alternate" ${expert ? 'aria-current="page"' : ''}>Observatory</a><a href="phosphor.html" data-interface-link="phosphor" ${terminal ? 'aria-current="page"' : ''}>Phosphor</a></nav>${githubLink}</footer>`}
+            ${standard ? '' : expert ? `<footer class="app-footer">${githubLink}</footer>` : `<footer class="app-footer"><nav aria-label="Presentation"><a href="index.html" data-interface-link="standard">Standard</a><a href="alternate.html" data-interface-link="alternate" ${expert ? 'aria-current="page"' : ''}>Observatory</a><a href="phosphor.html" data-interface-link="phosphor" ${terminal ? 'aria-current="page"' : ''}>Phosphor</a></nav>${githubLink}</footer>`}
         </div>
         <div class="modal" id="learnMoreModal" role="dialog" aria-modal="true" aria-labelledby="methodologyTitle" hidden><div class="modal-backdrop"></div><div class="modal-content"><button class="text-button" id="modalClose" aria-label="Close methodology">Close</button><h2 id="methodologyTitle">What this test measures</h2><p>Throughput is payload delivered over measured transfers. Latency is measured on a warmed connection; loaded latency accepts probes that overlap a transfer. Packet delivery uses a separate WebRTC path.</p><p>Transport, timing, sample counts, and verification evidence help explain each result. Missing or below-resolution samples are not invented measurements.</p><p>Results describe this path and this moment, not a guarantee of future performance.</p></div></div>
         <div class="toast" id="toast" role="status"><span class="toast-message"></span></div>`;
@@ -258,5 +301,5 @@
     }
 
     if (typeof module === 'object' && module.exports) module.exports = { render };
-    if (root.document) root.document.getElementById('app').innerHTML = render(root.document.body.dataset.interface);
+    if (root.document) root.document.getElementById('app').innerHTML = render(root.document.body.dataset.interface, root.document.body.hasAttribute('data-custom-logo'));
 })(typeof window === 'object' ? window : globalThis);

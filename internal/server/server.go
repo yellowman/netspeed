@@ -90,6 +90,11 @@ func New(cfg *config.Config) (*Server, error) {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
 
+	site, err := web.Handler(cfg.WebDir, cfg.LogoFile)
+	if err != nil {
+		return nil, err
+	}
+
 	clientAddress, err := clientaddr.NewResolver(cfg.TrustedProxyCIDRs)
 	if err != nil {
 		return nil, err
@@ -164,7 +169,7 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 
 	mux := http.NewServeMux()
-	s.registerRoutes(mux)
+	s.registerRoutes(mux, site)
 
 	// Static assets and /health remain public. CORS stays outside authentication
 	// so a valid preflight never requires a bearer token.
@@ -240,7 +245,7 @@ func buildLocationStore(cfg *config.Config) (locations.Store, error) {
 }
 
 // registerRoutes sets up all HTTP routes with endpoint-aware deadlines.
-func (s *Server) registerRoutes(mux *http.ServeMux) {
+func (s *Server) registerRoutes(mux *http.ServeMux, files http.Handler) {
 	control := func(handler http.HandlerFunc) http.Handler {
 		return s.withEndpointDeadline(s.cfg.ControlTimeout, true, true, handler)
 	}
@@ -269,10 +274,6 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 		mux.Handle("/metrics", control(s.handleMetrics))
 	}
 
-	var files http.Handler = http.HandlerFunc(web.ServeHTTP)
-	if s.cfg.WebDir != "" {
-		files = http.FileServer(http.Dir(s.cfg.WebDir))
-	}
 	mux.Handle("/", s.withEndpointDeadline(s.cfg.ControlTimeout, true, true, s.staticFileHandler(files)))
 }
 
