@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/oschwald/geoip2-golang/v2"
+
 	"github.com/yellowman/netspeed/internal/clientaddr"
 )
 
@@ -62,5 +64,25 @@ func TestGeoIPAfterTrustedProxyResolution(t *testing.T) {
 	r.Header.Set("X-Forwarded-For", "172.20.1.2")
 	if m := p.MetaFor(r); m.ClientIP != "172.20.1.2" || m.GeoIPLookupIP != "192.0.2.5" {
 		t.Fatal("private forwarded client did not get server estimate", m)
+	}
+}
+
+func TestGeoIPCityFields(t *testing.T) {
+	var record geoip2.City
+	var m ClientMeta
+	applyCity(&m, &record)
+	if m.Latitude != 0 || m.Longitude != 0 || m.City != "" || m.Region != "" {
+		t.Fatal("missing GeoIP fields should stay empty")
+	}
+	record.Country.ISOCode = "US"
+	record.City.Names.English = "Redmond"
+	record.Subdivisions = []geoip2.CitySubdivision{{Names: geoip2.Names{English: "Oregon"}}}
+	record.Postal.Code = "97756"
+	record.Location.TimeZone = "America/Los_Angeles"
+	lat, lon := 44.27, -121.17
+	record.Location.Latitude, record.Location.Longitude = &lat, &lon
+	applyCity(&m, &record)
+	if m.Country != "US" || m.City != "Redmond" || m.Region != "Oregon" || m.PostalCode != "97756" || m.Latitude != lat || m.Longitude != lon || m.Timezone != "America/Los_Angeles" {
+		t.Fatalf("incorrect GeoIP fields: %+v", m)
 	}
 }

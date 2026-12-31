@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 
-	"github.com/oschwald/geoip2-golang"
+	"github.com/oschwald/geoip2-golang/v2"
 
 	"github.com/yellowman/netspeed/internal/clientaddr"
 )
@@ -23,10 +23,10 @@ func privateClient(ip netip.Addr) bool {
 // lookupAddress selects only the MaxMind key. Keep the resolved client IP
 // for identity, quotas, logs and reports. Use the local end of this actual
 // connection, even for wildcard listeners. Never trust Host for this.
-func lookupAddress(r *http.Request, m *ClientMeta) net.IP {
+func lookupAddress(r *http.Request, m *ClientMeta) netip.Addr {
 	client, err := netip.ParseAddr(m.ClientIP)
 	if err != nil {
-		return nil
+		return netip.Addr{}
 	}
 	client = client.Unmap()
 	if privateClient(client) {
@@ -34,11 +34,11 @@ func lookupAddress(r *http.Request, m *ClientMeta) net.IP {
 			server := local.AddrPort().Addr().Unmap()
 			if server.IsGlobalUnicast() && !privateClient(server) {
 				m.GeoIPLookupIP = server.String()
-				return server.AsSlice()
+				return server
 			}
 		}
 	}
-	return client.AsSlice()
+	return client
 }
 
 // GeoIPProvider looks up ASN/organization info from MaxMind GeoLite2-ASN database.
@@ -94,7 +94,7 @@ func (p *GeoIPProvider) MetaFor(r *http.Request) ClientMeta {
 
 	// Look up ASN from IP
 	ip := lookupAddress(r, &meta)
-	if ip == nil {
+	if !ip.IsValid() {
 		log.Printf("GeoIP: failed to parse IP: %s", clientIP)
 		return meta
 	}
@@ -187,7 +187,7 @@ func (p *CityGeoIPProvider) MetaFor(r *http.Request) ClientMeta {
 	}
 
 	ip := lookupAddress(r, &meta)
-	if ip == nil {
+	if !ip.IsValid() {
 		log.Printf("GeoIP: failed to parse IP: %s", clientIP)
 		return meta
 	}
@@ -207,31 +207,27 @@ func (p *CityGeoIPProvider) MetaFor(r *http.Request) ClientMeta {
 	if p.cityDB != nil {
 		city, err := p.cityDB.City(ip)
 		if err == nil {
-			if city.Country.IsoCode != "" {
-				meta.Country = city.Country.IsoCode
-			}
-			if city.City.Names != nil {
-				if name, ok := city.City.Names["en"]; ok {
-					meta.City = name
-				}
-			}
-			if len(city.Subdivisions) > 0 && city.Subdivisions[0].Names != nil {
-				if name, ok := city.Subdivisions[0].Names["en"]; ok {
-					meta.Region = name
-				}
-			}
-			if city.Postal.Code != "" {
-				meta.PostalCode = city.Postal.Code
-			}
-			meta.Latitude = city.Location.Latitude
-			meta.Longitude = city.Location.Longitude
-			if city.Location.TimeZone != "" {
-				meta.Timezone = city.Location.TimeZone
-			}
+			applyCity(&meta, city)
 		} else {
 			log.Printf("GeoIP: city lookup failed for %s: %v", ip, err)
 		}
 	}
 
 	return meta
+}
+
+func applyCity(meta *ClientMeta, city *geoip2.City) {
+	meta.Country = city.Country.ISOCode
+	meta.City = city.City.Names.English
+	if len(city.Subdivisions) > 0 {
+		meta.Region = city.Subdivisions[0].Names.English
+	}
+	meta.PostalCode = city.Postal.Code
+	if city.Location.Latitude != nil {
+		meta.Latitude = *city.Location.Latitude
+	}
+	if city.Location.Longitude != nil {
+		meta.Longitude = *city.Location.Longitude
+	}
+	meta.Timezone = city.Location.TimeZone
 }
