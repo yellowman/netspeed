@@ -4,6 +4,8 @@
     const names = { overview: 'Overview', throughput: 'Throughput', latency: 'Latency', packet: 'Packet delivery', transport: 'Transport & verification', raw: 'Raw evidence' };
     const phosphor = root.document?.body?.dataset.interface === 'phosphor';
     const separator = ' | ';
+    const standard = root.document?.body?.dataset.interface === 'standard';
+    const summarySeparator = standard ? ', ' : separator;
     const arrow = ' -> ';
     const dash = '-';
 
@@ -198,7 +200,7 @@
         const branches = [], server = data.meta?.serverName || data.server || 'Measurement node';
         if ((data.throughputSamples || []).length) branches.push({ from: 'Client', link: 'HTTP throughput', to: server });
         const transports = latencyTransportLabels(data, true);
-        if (transports) branches.push({ from: 'Client', link: transports, to: `${server}${Number.isFinite(data.summary?.latencyUnloadedMs) ? `${separator}${data.summary.latencyUnloadedMs.toFixed(1)} ms` : ''}` });
+        if (transports) branches.push({ from: 'Client', link: transports, to: `${server}${Number.isFinite(data.summary?.latencyUnloadedMs) ? `${summarySeparator}${data.summary.latencyUnloadedMs.toFixed(1)} ms` : ''}` });
         const packet = data.packetLoss;
         if (packet?.deliveryTransport === 'tcp') {
             branches.push({ from: 'Packet delivery', link: 'TURN over TCP', to: `${packet.received}/${packet.sent} acknowledged` });
@@ -321,7 +323,7 @@
 
     function renderConnection() {
         const signature = node('measurementSignature');
-        if (signature) { signature.textContent = measurementSignature(result).join(separator); signature.hidden = !signature.textContent; }
+        if (signature) { signature.textContent = measurementSignature(result).join(summarySeparator); signature.hidden = !signature.textContent; }
         const ribbon = node('connectionRibbon');
         if (!ribbon) return;
         const branches = connectionBranches(result); ribbon.replaceChildren(); ribbon.hidden = !branches.length;
@@ -401,7 +403,9 @@
         for (const direction of ['download', 'upload']) {
             const samples = (data?.throughputSamples || []).filter(sample => sample.direction === direction);
             table(node(`${direction}WindowEvidence`), samples, [['#', (_, i) => i + 1], ['Kind', s => s.sampleKind || s.profile], ['Bytes', s => s.sizeBytes ?? s.bytes], ['Duration ms', s => number(s.durationMs)], ['Mbps', s => number(s.mbps)], ['Workers', s => s.concurrency], ['Requests', s => s.requestCount]]);
-            node(`${direction}EvidenceLine`).textContent = samples.length ? `${samples.filter(s => s.sampleKind === 'window').length} windows${separator}${samples.length} samples${separator}View evidence` : 'View transfer evidence';
+            const counts = `${samples.filter(s => s.sampleKind === 'window').length} windows${summarySeparator}${samples.length} samples`;
+            node(`${direction}EvidenceLine`).textContent = !samples.length ? 'View transfer evidence'
+                : standard ? `View evidence (${counts})` : `${counts}${separator}View evidence`;
         }
         for (const condition of ['unloaded', 'download', 'upload']) {
             const evidence = latencyEvidence(data, condition);
@@ -420,7 +424,7 @@
             const line = [`${evidence.accepted}/${evidence.observed} accepted`];
             if (train) line.push(`${train.meanMs.toFixed(2)} ms serial mean (${train.count} echoes)`);
             line.push(evidence.transport, `${evidence.connectionReused} reused`);
-            node(`${condition}LatencyEvidenceLine`).textContent = data ? line.join(separator) : 'View sample evidence';
+            node(`${condition}LatencyEvidenceLine`).textContent = data ? line.join(summarySeparator) : 'View sample evidence';
             const displayedMedian = condition === 'unloaded' && Number.isFinite(data?.summary?.latencyUnloadedMs) ? data.summary.latencyUnloadedMs : evidence.median;
             if (displayedMedian !== null) node(`${condition}LatencySummary`).textContent = `${number(displayedMedian)} ms`;
             const idle = Number.isFinite(data?.summary?.latencyUnloadedMs) ? data.summary.latencyUnloadedMs : latencyEvidence(data, 'unloaded').median;

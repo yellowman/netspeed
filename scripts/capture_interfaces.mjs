@@ -69,7 +69,7 @@ const locations = [
 
 const captures = [
   { html: 'index.html', file: 'standard-ready.png', ready: true, width: 1440, height: 900, clipHeight: 900 },
-  { html: 'index.html', file: 'standard.png', width: 1440, height: 2100, clipHeight: 2100 },
+  { html: 'index.html', file: 'standard.png', width: 1440, height: 900, clipHeight: 1910 },
   { html: 'alternate.html', file: 'observatory.png', width: 1440, height: 2000, clipHeight: 2000 },
   { html: 'phosphor.html', file: 'phosphor.png', width: 1440, height: 1200, clipHeight: 1120 }
 ];
@@ -699,8 +699,10 @@ function assertionSource(hasStageRail, clipHeight) {
       if (document.querySelectorAll('#recentEvents .event-line').length !== 4) throw new Error('missing recorded observation timeline');
     }
     if (document.body.dataset.interface === 'standard') {
-      const line = document.querySelector('.hero-status-track');
-      if (line.parentElement !== document.querySelector('.result-header') || line.getBoundingClientRect().width < 1000) throw new Error('Standard signature status line is not full-width');
+      const dial = document.querySelector('.dial').getBoundingClientRect();
+      if (dial.width !== dial.height || !document.querySelector('.dial-progress')) throw new Error('Standard dial or progress arc missing');
+      if (document.querySelector('.app-footer').getBoundingClientRect().bottom > innerHeight) throw new Error('Standard controls moved below the viewport');
+      if (document.querySelector('#detailsWorkspace').getBoundingClientRect().bottom > ${clipHeight}) throw new Error('screenshot would crop the measurement details');
       if (!document.querySelector('#connectionRibbon .connection-branch')) throw new Error('Standard connection ribbon missing');
     }
     return {
@@ -775,7 +777,7 @@ async function writeScreenshot(devtools, definition, outputDirectory) {
   const screenshot = await devtools.send('Page.captureScreenshot', {
     format: 'png',
     fromSurface: true,
-    captureBeyondViewport: false,
+    captureBeyondViewport: definition.clipHeight > definition.height,
     optimizeForSpeed: false,
     clip: {
       x: 0,

@@ -644,6 +644,9 @@ test('Standard spins in opposite directions, then keeps just the waves moving', 
     const waves = page.locator('.signal .ribbon');
     await expect(sweep).toHaveCSS('animation-name', 'none');
     await expect(waves.first()).toHaveCSS('animation-name', 'none');
+    const overview = () => page.locator('.dial, #progressStatus, .primary-metrics, .endpoints, .app-footer')
+        .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    const ready = await overview();
     await page.locator('#startTestBtn').click();
     await expect(sweep).toHaveCSS('animation-name', 'dial-spin');
     await expect(sweep).toHaveCSS('animation-direction', 'normal');
@@ -652,6 +655,7 @@ test('Standard spins in opposite directions, then keeps just the waves moving', 
     await expect(waves.first()).toHaveCSS('animation-name', 'wave-drift');
     await expect(waves.last()).toHaveCSS('animation-name', 'wave-drift');
     await expect(page.locator('.dial-live')).toHaveCSS('transform', 'none');
+    expect(await overview()).toEqual(ready);
     await checkMotion(page, true);
     await expect(page.getByRole('button', { name: 'Motion' })).toHaveCount(0);
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -659,9 +663,10 @@ test('Standard spins in opposite directions, then keeps just the waves moving', 
     await expect(page.locator('#progressStatus')).toHaveText('Test complete', { timeout: 75_000 });
     await expect(sweep).toBeVisible();
     await expect(ticks).toBeVisible();
-    await expect(sweep).toHaveCSS('animation-name', 'none');
-    await expect(ticks).toHaveCSS('animation-name', 'none');
+    await expect(sweep).toHaveCSS('animation-play-state', 'paused');
+    await expect(ticks).toHaveCSS('animation-play-state', 'paused');
     await expect(waves.first()).toHaveCSS('animation-name', 'wave-drift');
+    expect(await overview()).toEqual(ready);
     await checkMotion(page, false);
     await expect(page.locator('#startTestBtn')).toHaveText('Run again');
     for (const width of [1440, 390, 320]) {

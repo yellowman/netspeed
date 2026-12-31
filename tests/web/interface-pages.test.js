@@ -68,7 +68,9 @@ for (const [pageName, variant] of [['index.html', 'standard'], ['alternate.html'
     if (variant === 'standard') {
         assert.match(html, /id="connectionRibbon"/);
         assert.match(html, /id="measurementSignature"/);
-        assert.match(html, /class="hero-status-track"/);
+        assert.match(html, /class="dial-progress"/);
+        assert.match(html, /data-progress-percent/);
+        assert.doesNotMatch(html, /hero-status-track/);
     }
     if (variant === 'phosphor') assert.doesNotMatch(html, /hero-status-track|connectionRibbon|measurementSignature|recentEvents/);
     assert.match(html, /id="eventHistory"/);

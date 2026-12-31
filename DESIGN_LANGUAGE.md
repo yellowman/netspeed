@@ -342,21 +342,20 @@ appliance with the typography and proportion of a premium product interface.
 Dark navy and near-white themes use the same hierarchy and spacing.
 
 Before a test, give the circular **Run test** control the most space.
-Use a static line pattern behind it, separate from plotted data. Show the
-client network and test server together, with empty readings marked by a dash.
-Keep the empty figures and result actions out of the initial view. The footer
-provides access to methodology and the full evidence workspace.
+Keep the network and test server visible. Use a quiet three-dot placeholder
+for each empty reading. Reserve the positions of the timestamp, share and
+export buttons from the start. Hide the plots until testing begins.
 
 During a run, show the active stage and the percentage of stages finished
-in the dial. Show sample counts as the engine reports them. The dial measures
-progress through the stages, so it carries no speed or time units.
+in the dial. Rotate the outer ring and progress arc in opposite directions.
+Show sample counts as the engine reports them. Keep the waveform drifting
+behind the dial during the test and after completion.
 
-On completion, failure, or opening a shared result, replace the large dial with
-a compact action row. Show the outcome, time when known, and available export
-and sharing actions. Keep the five readings together, with extra width for
-download and upload. At narrow widths, put latency, jitter, and loss on a
-second row. Separate the readings from the connection paths with a thin
-progress line. A failed run retains its partial evidence and failure reason.
+Keep the same dial and overview for finished, failed and shared results.
+Keep the five metric labels and units aligned as the values change. On
+narrow screens, put throughput on the first row and latency, jitter and
+loss on the second. Place connection paths and notes below the plots.
+A failed run retains its partial evidence and failure reason.
 
 For completed results, add a quiet monospace measurement-signature row using
 only supported observations, for example:
@@ -738,9 +737,10 @@ Review changes against these acceptance criteria:
 - Standard and Observatory visibly share control geometry, type families,
   spacing logic, semantic colors, and measurement hierarchy, but are immediately
   distinguishable by composition and material rather than their page labels.
-- Standard has a coherent premium result surface, restrained hero lighting,
-  asymmetric metric composition, precise numerals, a signature status line, and
-  an honest connection ribbon; it is not just flat rectangles on a dark canvas.
+- Standard keeps its dial, status, metric labels, units, endpoints, and actions
+  in place through startup, measurement, completion, and repeat runs. Use
+  whitespace between readings and show progress on the dial. Keep the plots
+  and observed connection paths below the overview.
 - Observatory has a precise measurement/evidence plane, recessed inspector,
   aligned technical data, a bounded recorded-event timeline, and restrained
   live-state illumination. Its density and visual richness serve useful

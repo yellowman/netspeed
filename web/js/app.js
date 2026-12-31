@@ -5,9 +5,10 @@
 (function() {
     'use strict';
 
+    const standard = document.body.dataset.interface === 'standard';
     const phosphor = document.body.dataset.interface === 'phosphor';
     const dash = '-';
-    const separator = ' | ';
+    const separator = standard ? ', ' : ' | ';
     const ellipsis = '...';
     const plusMinus = '+/-';
     const trendArrows = { stable: '=', improving: '^', degrading: 'v' };
@@ -256,7 +257,7 @@
     function setupTheme() {
         const savedTheme = localStorage.getItem('theme');
         const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const theme = savedTheme || (document.body.dataset.interface === 'standard' || prefersDark ? 'dark' : 'light');
+        const theme = savedTheme || (standard || prefersDark ? 'dark' : 'light');
 
         document.documentElement.setAttribute('data-theme', theme);
         updateThemeIcon(theme);
@@ -495,7 +496,8 @@
             'connectionPath', 'webrtcConnectionBadge', 'webrtcProtocol', 'iceRtt', 'burstCount',
             'maxBurst', 'avgBurst', 'lossTypeBadge', 'overallScore', 'scoreGrade', 'scoreDescription']) {
             const node = document.getElementById(id);
-            if (node) node.textContent = dash;
+            if (standard && node?.closest('.measurement-content')) node.innerHTML = ph;
+            else if (node) node.textContent = dash;
         }
         for (const id of ['sampleCountDetail', 'variabilityDetail', 'timingDetail', 'connectionDetail', 'confidenceBadge']) {
             const node = document.getElementById(id);
@@ -507,6 +509,10 @@
         }
         if (elements.confidenceWarnings) elements.confidenceWarnings.innerHTML = '';
         if (elements.lossTimeline) elements.lossTimeline.innerHTML = '';
+        if (standard) {
+            elements.packetLossBadge.textContent = 'Not measured';
+            elements.packetLossDetail.textContent = 'Directional delivery is measured separately from HTTP throughput.';
+        }
         if (elements.measureTime) elements.measureTime.textContent = 'Measuring' + ellipsis;
     }
 
@@ -1085,7 +1091,7 @@
             marker.title = text;
             marker.textContent = dash;
             element.replaceChildren(marker);
-        } else if (parts && document.body.dataset.interface === 'standard' && element.closest('.primary-metrics')) {
+        } else if (parts && standard && element.closest('.primary-metrics')) {
             if (element.children.length === 2 && element.lastElementChild.classList.contains('metric-fraction')) {
                 if (element.firstElementChild.textContent !== parts[1]) element.firstElementChild.textContent = parts[1];
                 if (element.lastElementChild.textContent !== parts[2]) element.lastElementChild.textContent = parts[2];
@@ -1145,18 +1151,18 @@
             width: container.clientWidth || 150,
             height: document.body.dataset.interface === 'alternate' ? 124 : 136,
             showAxes: true, strokeColor: 'var(--accent)', fillColor: 'var(--accent)',
-            fillOpacity: document.body.dataset.interface === 'standard' ? .055 : 0,
+            fillOpacity: standard ? .055 : 0,
             strokeWidth: 1.5, animate, samples, direction
         });
         const caption = container.closest('figure')?.querySelector('figcaption > span');
-        if (caption) caption.textContent = `${windows.length ? 'Load windows' : 'Transfer samples'}${separator}Mbps`;
+        if (caption) caption.textContent = `${windows.length ? 'Load windows' : 'Transfer samples'} ${standard ? '(Mbps)' : '| Mbps'}`;
         updateTransferRange(direction, speeds);
     }
 
     function updateTransferRange(direction, samples) {
         const node = document.getElementById(`${direction}Range`);
         const valid = samples.filter(Number.isFinite);
-        if (node && valid.length) node.textContent = `${Math.min(...valid).toFixed(1)}-${Math.max(...valid).toFixed(1)} Mbps`;
+        if (node && valid.length) node.textContent = `${Math.min(...valid).toFixed(1)}${standard ? ' to ' : '-'}${Math.max(...valid).toFixed(1)} Mbps`;
     }
 
     function updateTransportEvidence(evidence) {

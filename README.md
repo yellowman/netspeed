@@ -150,13 +150,14 @@ source in `geoIpLookupIp`. If neither side has a public IP, no public network
 is inferred. Without an ASN match the browser displays **Unknown**.
 
 Standard opens with a single **Run test** control. During a test the dial
-shows progress through the measurement stages. Its ticks and progress arc
+shows progress through the measurement stages. Its outer ring and progress arc
 rotate in opposite directions. At completion the dial stops, the center
 offers **Run again**, and the waves continue moving. These animations
 start automatically in both Chrome and Firefox, even if a previous version
 saved motion as off.
-The results view puts download,
-upload, idle latency, jitter, and packet loss together above the detailed plots.
+The dial, five readings, network and server labels, and controls stay in place
+when a test starts or ends. Download, upload, idle latency, jitter, and packet
+loss appear above the detailed plots.
 The overview map uses local assets when location data is available.
 
 All three presentations use the same measurement engine. The completed

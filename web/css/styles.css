@@ -376,38 +376,48 @@ body[data-interface="phosphor"] #themeToggle { display: none; }
     body[data-interface="alternate"] .throughput-grid, body[data-interface="alternate"] .latency-grid { grid-template-columns: 1fr; }
     .event-line { gap: 8px; grid-template-columns: 92px minmax(0, 1fr); }
 }
-/* Standard. The dial holds the only action needed before a measurement. */
+/* Standard. Keep the overview independent of the charts and of the length
+   of the current reading. Classic scrollbars must not recenter the page. */
+:root:has(body[data-interface="standard"]) { scrollbar-gutter: stable; }
+@supports not (scrollbar-gutter: stable) {
+    :root:has(body[data-interface="standard"]) { overflow-y: scroll; }
+}
 body[data-interface="standard"] {
-    --surface: #f7f9fd; --surface-1: #fff; --text: #11233e; --muted: #526680;
-    --rule: #dbe3ef; --down: #027fa6; --up: #6256dd; --accent: #1767d0;
-    --dial-center: #fff; --dial-edge: #e4f3ff; --shine: #368fff30;
+    --surface: #f9fbff; --surface-1: #fff; --text: #11233e; --muted: #526680;
+    --rule: #dbe3ef; --down: #007d9d; --up: #6c52da; --accent: #1767d0;
+    --dial-center: #fff; --dial-edge: #eaf4ff; --shine: #368fff20;
+    --nav-height: clamp(64px, 9svh, 84px);
+    --dial-size: clamp(228px, 35svh, 324px);
     --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-    background: radial-gradient(ellipse 70% 540px at 50% 210px, var(--shine), transparent 76%), var(--surface);
-    overflow-wrap: anywhere;
+    background: radial-gradient(ellipse 65% 470px at 50% 225px, var(--shine), transparent 80%), var(--surface);
+    overflow-wrap: anywhere; overflow-x: clip;
 }
 :root[data-theme="dark"] body[data-interface="standard"] {
     --surface: #080e1a; --surface-1: #0f192a; --surface-2: #162337;
-    --text: #f5f8ff; --muted: #a1b1c9; --rule: #21304a;
-    --down: #51e3fa; --up: #ac99ff; --accent: #72bcff;
-    --dial-center: #142d50; --dial-edge: #0c192e; --shine: #2474de29;
+    --text: #f5f8ff; --muted: #a8b8cf; --rule: #21304a;
+    --down: #51e3fa; --up: #b09bff; --accent: #72bcff;
+    --dial-center: #19365a; --dial-edge: #0c192e; --shine: #2474de26;
 }
 .icon { width: 20px; height: 20px; flex: none; }
-body[data-interface="standard"] .app-shell { max-width: 1184px; display: flex; flex-direction: column; min-height: 100svh; }
-body[data-interface="standard"] .app-nav { height: 80px; gap: 36px; border-color: var(--rule); }
-body[data-interface="standard"] .wordmark { display: inline-flex; align-items: center; min-height: 44px; }
-.app-nav nav { display: flex; height: 100%; align-items: stretch; gap: 32px; margin-left: auto; }
-.app-nav nav a { display: grid; align-items: center; color: var(--muted); border-bottom: 2px solid transparent; padding-top: 2px; }
-.app-nav nav a:hover, .app-nav nav [aria-current] { color: var(--text); }
-.app-nav nav [aria-current] { border-color: var(--down); }
-body[data-interface="standard"] #themeToggle { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--rule); border-radius: 50%; color: var(--text); }
-body[data-interface="standard"] #themeToggle:hover { background: var(--surface-2); }
-:root[data-theme="dark"] .icon-moon, :root[data-theme="light"] .icon-sun { display: none; }
-body[data-interface="standard"] main { flex: 1; }
-body[data-interface="standard"] .result-header { padding: 0; }
-body[data-interface="standard"] .action-bar {
-    flex-direction: column; justify-content: center; align-items: center; position: relative; gap: 16px;
-    padding: clamp(32px, 6svh, 72px) 0 clamp(28px, 5svh, 60px); border: 0;
+body[data-interface="standard"] .app-shell { max-width: 1184px; }
+body[data-interface="standard"] .app-nav { height: var(--nav-height); gap: 24px; border: 0; }
+body[data-interface="standard"] .wordmark { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; }
+body[data-interface="standard"] .wordmark img { width: 42px; height: auto; }
+body[data-interface="standard"] .wordmark span { font: inherit; letter-spacing: inherit; margin: 0; color: inherit; }
+.app-nav nav { display: flex; gap: 6px; margin-left: auto; }
+.app-nav nav a { white-space: nowrap; color: var(--muted); font-weight: 500; padding: 9px 16px; border-radius: 24px; }
+.app-nav nav a:hover, .app-nav nav [aria-current], body[data-interface="standard"] #themeToggle:hover {
+    background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--text);
 }
+body[data-interface="standard"] #themeToggle { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; }
+:root[data-theme="dark"] .icon-moon, :root[data-theme="light"] .icon-sun { display: none; }
+
+body[data-interface="standard"] .result-header {
+    display: flex; flex-direction: column; justify-content: space-around;
+    min-height: min(880px, 100svh - var(--nav-height)); gap: clamp(16px, 3svh, 32px);
+    padding: clamp(16px, 3svh, 32px) 0 12px;
+}
+body[data-interface="standard"] .action-bar { flex-direction: column; align-items: center; gap: 14px; padding: 0; border: 0; }
 .control { display: grid; place-items: center; position: relative; width: 100%; isolation: isolate; }
 .signal {
     position: absolute; width: 100vw; height: 110%; z-index: -1; pointer-events: none;
@@ -432,157 +442,173 @@ body[data-run-state] .ribbon { will-change: transform; animation: wave-drift 23s
 body[data-run-state] .ribbon:last-child { animation-duration: 31s; animation-direction: reverse; }
 body[data-run-state][data-paused] .ribbon { animation-play-state: paused; }
 .dial {
-    width: clamp(250px, 35svh, 354px); max-width: 84vw; aspect-ratio: 1;
-    position: relative; display: grid; place-items: center; border-radius: 50%;
+    width: var(--dial-size); height: var(--dial-size); position: relative; border-radius: 50%;
     background: var(--surface); box-shadow: 0 0 85px 12px var(--shine), inset 0 0 48px var(--shine);
 }
 .scale { position: absolute; inset: 0; pointer-events: none; }
-.scale svg { overflow: visible; fill: none; stroke: var(--accent); }
-.dial-ticks circle:first-child { opacity: .55; }
-.dial-ticks circle:nth-child(2) { stroke: var(--down); }
-.dial-track { stroke: var(--rule); stroke-width: 2; }
-.dial-progress { stroke: var(--down); stroke-width: 3; stroke-dasharray: var(--completed-percent, 0) 100; transition: stroke-dasharray .28s; }
-/* Rotate the two SVG layers independently. The arc length still represents
-   actual progress and the text and pause target stay stationary. */
-.dial-pointer { display: none; stroke: var(--up); stroke-width: 4; stroke-linecap: round; }
+.scale svg { overflow: visible; fill: none; stroke-linecap: round; }
+.dial-ticks path { stroke: url(#dialGradient); stroke-width: 2.5; }
+.dial-orbit, .dial-track { stroke: var(--rule); stroke-width: 1.5; }
+.dial-bead { fill: var(--down); }
+.dial-progress { stroke-linecap: butt; stroke: var(--down); stroke-width: 3; stroke-dasharray: var(--completed-percent, 0) 100; transition: stroke-dasharray .28s; }
+.dial-pointer { display: none; stroke: var(--up); stroke-width: 4; }
 body[data-run-state="running"] .dial-pointer { display: block; }
 @keyframes dial-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-body[data-run-state="running"] .scale { will-change: transform; }
-body[data-run-state="running"] .dial-sweep { animation: dial-spin 2.6s linear infinite; }
-body[data-run-state="running"] .dial-ticks { animation: dial-spin 18s linear infinite reverse; }
-body[data-run-state="running"][data-paused] .scale { animation-play-state: paused; }
+/* Freeze both rings at their last angle on pause or completion. Removing
+   the animation would snap them to the starting position. */
+body[data-run-state] .dial-sweep { animation: dial-spin 2.6s linear infinite paused; }
+body[data-run-state] .dial-ticks { animation: dial-spin 18s linear infinite reverse paused; }
+body[data-run-state="running"]:not([data-paused]) .scale { will-change: transform; animation-play-state: running; }
 .dial #startTestBtn, .dial-live {
-    width: 80%; height: 80%; padding: 0; border-radius: 50%; border: 2px solid transparent;
+    position: absolute; inset: 10%; width: 80%; height: 80%; padding: 0; border-radius: 50%; border: 0;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-    background: radial-gradient(ellipse at 50% 20%, var(--dial-center), var(--dial-edge)) padding-box,
-        linear-gradient(135deg, var(--down) 10%, #499aff 58%, var(--up)) border-box;
-    color: var(--text); font-size: clamp(28px, 3.9svh, 38px); font-weight: 600; letter-spacing: -.04em;
+    background: radial-gradient(ellipse at 50% 20%, var(--dial-center), var(--dial-edge));
+    color: var(--text); font-size: clamp(26px, 3.7svh, 35px); font-weight: 600; letter-spacing: -.04em;
     box-shadow: 0 0 25px var(--shine), inset 0 0 32px var(--shine); transition: box-shadow .2s;
 }
 .dial #startTestBtn:hover { box-shadow: 0 0 50px 15px var(--shine), inset 0 0 60px var(--shine); }
-.dial .icon-play { width: 36px; height: 36px; color: var(--down); }
-.dial-live, .dial .icon-again, .result-tools,
-body[data-interface="standard"] :is(#testTimestamp, .progress-track),
-body[data-run-state="running"] .dial #startTestBtn { display: none; }
-body[data-run-state="running"] .dial-live { display: flex; font-size: 15px; color: var(--muted); letter-spacing: 0; gap: 8px; }
-.dial-live strong { font-size: 46px; color: var(--text); font-weight: 500; line-height: 1.15; letter-spacing: -.04em; }
-.dial-live .btn { font-size: 14px; background: var(--surface-1); padding: 8px 20px; border-radius: 24px; }
-.dial-live button:disabled { display: none; }
-body[data-interface="standard"] .progress-inline { text-align: center; color: var(--muted); }
+.dial :is(.icon-play, .icon-again) { width: 1.1em; height: 1.1em; color: var(--down); }
+.dial-live, .dial .icon-again, body[data-interface="standard"] .progress-track,
+body[data-run-state="running"] .dial #startTestBtn,
+body:is([data-run-state="complete"], [data-run-state="shared"]) .dial .icon-play { display: none; }
+body:is([data-run-state="complete"], [data-run-state="shared"]) .dial .icon-again { display: block; }
+body[data-run-state="running"] .dial-live {
+    display: grid; grid-template-rows: 40px auto 40px; justify-items: center; align-content: center;
+    text-align: center; font-size: 15px; line-height: 18px; color: var(--muted); letter-spacing: 0; gap: 4px;
+}
+.dial-live strong { font-size: clamp(36px, 5svh, 48px); font-variant-numeric: tabular-nums; color: var(--text); font-weight: 500; line-height: 1.1; letter-spacing: -.04em; }
+.dial-live .btn { width: 100px; background: var(--surface-1); padding: 9px 0; border-radius: 24px; border: 0; }
+.dial-live .btn:hover { color: var(--accent); }
+.dial-live button:disabled { visibility: hidden; }
+body[data-interface="standard"] .progress-inline { width: 100%; max-width: none; text-align: center; color: var(--muted); }
 body[data-interface="standard"] #progressStatus { font-size: 15px; line-height: 24px; font-weight: 500; letter-spacing: 0; }
-body[data-interface="standard"] #progressStatus::before {
-    content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-    margin: 0 10px 2px 0; background: var(--success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 10%, transparent);
-}
-body[data-interface="standard"][data-run-state="running"] #progressStatus::before { background: var(--down); }
-body[data-interface="standard"] #progressStatus.offline::before,
-body[data-interface="standard"][data-run-state="failed"] #progressStatus::before { background: var(--error); }
-body[data-interface="standard"] .primary-metrics {
-    display: grid; grid-template-columns: 1.26fr 1.26fr 1fr 1fr 1fr; gap: 0; align-items: stretch;
-    background: var(--surface-1); border: 1px solid var(--rule); border-radius: 14px; padding: 26px 0;
-    box-shadow: 0 10px 40px rgb(0 12 32 / .06);
-}
-.primary-metrics .metric + .metric { border-left: 1px solid var(--rule); }
-.primary-metrics dt { display: flex; font-size: 15px; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-weight: 500; }
+body[data-interface="standard"] #progressStatus.offline,
+body[data-interface="standard"][data-run-state="failed"] #progressStatus { color: var(--error); }
+body[data-interface="standard"] #testTimestamp { display: block; height: 21px; line-height: 21px; visibility: hidden; }
+body[data-interface="standard"]:is([data-run-state="complete"], [data-run-state="shared"]) #testTimestamp { visibility: visible; }
+
+.primary-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.primary-metrics dt { display: flex; font-size: 15px; align-items: center; justify-content: center; gap: 7px; color: var(--muted); font-weight: 500; }
 .primary-metrics .icon { color: var(--accent); }
 [data-metric="download"] .icon { color: var(--down); }
 [data-metric="upload"] .icon { color: var(--up); }
-body[data-interface="standard"] .metric-reading {
-    justify-content: center; align-items: baseline; margin: 10px 0 0; gap: 6px;
-    font-size: clamp(25px, 3vw, 36px); line-height: 48px; font-weight: 500;
+.primary-metrics .metric-reading {
+    display: grid; grid-template-columns: 100%; grid-template-rows: 56px 20px; place-items: center;
+    margin: 5px 0 0; gap: 0; font-size: clamp(26px, 3.3vw, 44px);
 }
-body[data-interface="standard"] :is([data-metric="download"], [data-metric="upload"]) .metric-reading { font-size: clamp(28px, 3.8vw, 46px); }
-body[data-interface="standard"] .metric-unit { font-size: 14px; }
+.primary-metrics .metric-reading > span { width: 100%; text-align: center; }
+.primary-metrics .metric-unit { font-size: 14px; height: 100%; }
 .metric-fraction { font-size: .82em; }
-.primary-metrics .placeholder { color: var(--text); font-size: 32px; }
-.primary-metrics .metric-reading:has(.placeholder) { font-size: 32px; }
-.primary-metrics .metric-unavailable, .primary-metrics .na-marker { font-size: 14px; letter-spacing: 0; color: var(--muted); }
-.primary-metrics .metric-unavailable + .metric-unit { display: none; }
-.endpoints { display: flex; justify-content: center; gap: 76px; margin: 36px auto; color: var(--muted); font-size: 13px; }
-.endpoints > div { display: flex; align-items: center; gap: 14px; max-width: 40%; }
-.endpoints .icon { width: 25px; height: 25px; stroke-width: 1.5; }
-.endpoints strong { display: block; font-size: 16px; font-weight: 500; color: var(--text); margin-top: 2px; }
-body[data-interface="standard"] .app-footer { align-items: center; padding: 18px 0; font-size: 14px; margin-top: 0; }
-.footer-tools, .footer-tools button, .result-tools, .result-tools button { align-items: center; gap: 8px; }
-.footer-tools, .footer-tools button, .result-tools button { display: flex; }
-.footer-tools, .result-tools { gap: 24px; }
-body[data-interface="standard"] .modal-content { max-height: 85svh; overflow-y: auto; }
-.result-tools:has(button:enabled) { display: flex; }
-body[data-interface="standard"] .result-tools #shareBtn:disabled { display: none; }
-body[data-interface="standard"]:not([data-run-state]) .measurement-layout,
-body[data-interface="standard"]:not([data-run-state]) .details-workspace:not([open]),
-body[data-interface="standard"]:not([data-run-state]) .hero-status-track { display: none; }
-body[data-interface="standard"] .details-workspace[open] { margin-bottom: 28px; }
-body[data-interface="standard"] .measurement-notes {
-    max-width: 720px; margin: 0 auto 28px; padding-top: 18px;
-    border-top: 1px solid var(--rule); color: var(--muted);
+.primary-metrics .placeholder {
+    display: block; margin-inline: auto; font-size: 0; width: 6px; height: 6px; border-radius: 50%;
+    color: var(--muted); background: currentColor; box-shadow: -12px 0, 12px 0; opacity: .55;
 }
+.primary-metrics .metric-unavailable { font-size: 14px; line-height: 18px; letter-spacing: 0; color: var(--muted); }
+.primary-metrics .metric-unavailable + .metric-unit { visibility: hidden; }
+.endpoints {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px;
+    width: min(100%, 620px); margin-inline: auto; text-align: center; color: var(--muted); font-size: 13px;
+}
+.endpoints span { display: flex; justify-content: center; align-items: center; gap: 7px; }
+.endpoints .icon { width: 17px; height: 17px; stroke-width: 1.5; }
+.endpoints strong { display: block; font-size: 15px; line-height: 20px; min-height: 40px; font-weight: 500; color: var(--text); margin-top: 2px; }
+
+/* Keep the actions in place even while sharing or exporting is unavailable. */
+body[data-interface="standard"] .app-footer {
+    display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: center;
+    padding: 0; font-size: 14px; margin: 0; border: 0;
+}
+body[data-interface="standard"] .app-footer a { justify-self: end; padding-block: 10px; }
+.footer-tools, .footer-tools button, .result-tools, .result-tools button { display: flex; align-items: center; gap: 8px; }
+.footer-tools, .result-tools { gap: 24px; }
+.result-tools button { color: var(--accent); }
+.result-tools button:disabled { visibility: hidden; }
+body[data-interface="standard"] .modal-content { max-height: 85svh; overflow-y: auto; }
+body[data-interface="standard"]:not([data-run-state]) .measurement-layout,
+body[data-interface="standard"]:not([data-run-state]) .details-workspace:not([open]) { display: none; }
+body[data-interface="standard"] .details-workspace[open] { margin-bottom: 28px; }
+body[data-interface="standard"] .measurement-notes { max-width: 720px; margin: 0 auto 28px; color: var(--muted); }
 body[data-interface="standard"] .measurement-notes h3 { color: var(--text); font-size: 15px; }
 body[data-interface="standard"] .measurement-notes .icon { width: 18px; height: 18px; color: var(--accent); }
 body[data-interface="standard"] .details-workspace { margin-top: 0; border: 0; padding-top: 0; }
-body[data-interface="standard"] .measurement-ledger { border: 0; padding-bottom: 0; }
+body[data-interface="standard"] :is(.measurement-section, .empty-figure, .latency-figure) { border: 0; }
+body[data-interface="standard"] .measurement-content .placeholder { font-size: 0; }
+body[data-interface="standard"] .latency-summary { min-height: 1.3em; }
+body[data-interface="standard"] .measurement-content .placeholder::before { content: "..."; font-size: 12px; }
+/* Reserve the 300 x 60 chart footprint and the wrapped receipt count. */
+body[data-interface="standard"] .latency-box-plot { aspect-ratio: 5; width: 100%; }
+body[data-interface="standard"] .delivery-summary > div:first-child dd { min-height: 3em; }
+body[data-interface="standard"] .measurement-ledger { padding-bottom: 0; }
 body[data-interface="standard"] .measurement-section h2 { font-size: 18px; letter-spacing: -.02em; }
 body[data-interface="standard"] .measurement-content .evidence-link { color: var(--accent); }
 body[data-interface="standard"] .measurement-content .evidence-link:hover { text-decoration: underline; }
-body[data-interface="standard"] .connection-ribbon { padding-bottom: 22px; border-bottom: 1px solid var(--rule); }
+body[data-interface="standard"] .connection-ribbon { padding: 0 0 18px; }
+body[data-interface="standard"] .ribbon-rule { width: 4px; height: 4px; border-radius: 50%; }
 body[data-interface="standard"] .measurement-figure[data-direction="download"] .sparkline-line { stroke: var(--down); }
 body[data-interface="standard"] .measurement-figure[data-direction="upload"] .sparkline-line { stroke: var(--up); }
-body[data-interface="standard"] .measurement-signature { text-align: center; }
-.hero-status-track { height: 2px; background: var(--rule); overflow: hidden; }
-.hero-status-track > span { display: block; height: 100%; transform-origin: left; transform: scaleX(calc(var(--completed-percent, 0) / 100)); background: var(--accent); transition: transform .18s; }
-body[data-run-state="failed"] .hero-status-track > span { background: var(--error); }
 
-body:is([data-run-state="complete"], [data-run-state="shared"]) .dial .icon-play { display: none; }
-body:is([data-run-state="complete"], [data-run-state="shared"]) .dial .icon-again {
-    display: block; width: 1em; height: 1em; color: var(--down);
-}
-body[data-interface="standard"][data-run-state]:not([data-run-state="running"]) .action-bar {
-    padding-block: clamp(24px, 4svh, 48px); gap: 12px;
-}
-.result-tools { flex-wrap: wrap; justify-content: center; }
-body[data-interface="standard"]:is([data-run-state="complete"], [data-run-state="shared"]) #testTimestamp { display: block; }
-body[data-interface="standard"]:not([data-run-state="running"]) #progressStatus { color: var(--text); }
-@media (min-width: 721px) and (max-height: 800px) {
-    body[data-interface="standard"] .app-nav { height: 68px; }
-    body[data-interface="standard"] .action-bar { padding: 32px 0; }
-    .endpoints { margin: 24px auto; }
+@media (max-width: 1000px) {
+    body[data-interface="standard"] .delivery-summary > div:first-child dd { min-height: 4.5em; }
+    body[data-interface="standard"] .latency-figure .evidence-link { display: flex; align-items: start; min-height: 44px; }
 }
 @media (max-width: 850px) {
-    body[data-interface="standard"] .app-nav { gap: 24px; }
-    .app-nav nav { gap: 20px; }
-    body[data-interface="standard"] .primary-metrics { padding: 24px 0; }
-    .primary-metrics dt { font-size: 13px; gap: 5px; }
-    body[data-interface="standard"] .metric-unit { font-size: 12px; }
+    body[data-interface="standard"] .app-footer { grid-template-columns: auto 1fr auto; font-size: 13px; }
+    .footer-tools, .result-tools { gap: 14px; }
+    .result-tools { justify-content: center; }
+    .primary-metrics dt { font-size: 13px; gap: 4px; }
+    body[data-interface="standard"] .delivery-summary dd { font-size: 14px; }
+    body[data-interface="standard"] .delivery-summary > div:first-child dd { min-height: 6em; }
+    .primary-metrics .icon { width: 16px; }
 }
 @media (max-width: 720px) {
-    body[data-interface="standard"] .app-nav { display: grid; height: auto; grid-template-columns: 1fr auto; gap: 0; padding-top: 12px; }
-    .app-nav nav { grid-area: 2 / 1 / 3 / -1; gap: 0; justify-content: space-around; height: 46px; width: 100%; font-size: 13px; }
-    body[data-interface="standard"] .action-bar { padding: 26px 0; gap: 12px; }
-    .dial { width: min(61vw, 30svh); min-width: 194px; }
-    .dial .icon-play { width: 28px; height: 28px; }
-    .dial-live strong { font-size: 34px; }
-    .signal { height: 100%; }
-    .signal g { transform: scaleX(1.5); transform-origin: center; }
-    body[data-interface="standard"] .primary-metrics { grid-template-columns: repeat(6, 1fr); padding: 18px 0; row-gap: 20px; }
+    body[data-interface="standard"] { --nav-height: 64px; --dial-size: min(68vw, clamp(210px, 30svh, 272px)); }
+    body[data-interface="standard"] .app-nav { gap: 6px; }
+    body[data-interface="standard"] .wordmark img { width: 34px; }
+    body[data-interface="standard"] .wordmark span { display: none; }
+    .app-nav nav { margin-inline: auto; gap: 0; }
+    .app-nav nav a { font-size: 13px; padding: 9px 10px; }
+    body[data-interface="standard"] .result-header { padding: 12px 0 8px; gap: 14px; }
+    body[data-interface="standard"] .action-bar { gap: 10px; }
+    body[data-interface="standard"] #progressStatus { font-size: 13px; line-height: 20px; }
+    .dial #startTestBtn { font-size: 26px; }
+    .dial-live strong { font-size: 36px; }
+    .primary-metrics { grid-template-columns: repeat(6, minmax(0, 1fr)); row-gap: 18px; }
     .primary-metrics .metric { grid-column: span 2; }
     .primary-metrics .metric:nth-child(-n+2) { grid-column: span 3; }
-    .primary-metrics .metric:nth-child(3) { border-left: 0; }
-    .primary-metrics .icon { width: 16px; height: 16px; }
-    body[data-interface="standard"] .metric-reading { line-height: 32px; margin-top: 4px; font-size: clamp(17px, 5vw, 26px); gap: 3px; }
-    .primary-metrics .placeholder, .primary-metrics .metric-reading:has(.placeholder) { font-size: 22px; }
-    .primary-metrics .metric-unavailable, .primary-metrics .na-marker { font-size: 12px; }
-    .endpoints { margin: 24px 0; gap: 18px; font-size: 12px; }
-    .endpoints > div { gap: 8px; max-width: 48%; }
-    .endpoints strong { font-size: 14px; }
-    .endpoints .icon { width: 19px; height: 19px; }
-    body[data-interface="standard"] .app-footer { font-size: 12px; gap: 8px; padding: 12px 0; }
-    .footer-tools { gap: 14px; }
-    .dial #startTestBtn { font-size: clamp(22px, 6.4vw, 28px); }
+    .primary-metrics .metric-reading { grid-template-rows: 38px 16px; font-size: clamp(22px, 6.8vw, 31px); margin: 0; }
+    .primary-metrics .metric:nth-child(-n+2) .metric-reading { font-size: 32px; }
+    .primary-metrics .metric-unit, .primary-metrics .metric-unavailable { font-size: 12px; }
+    .endpoints { gap: 16px; font-size: 12px; }
+    .endpoints strong { font-size: 13px; line-height: 18px; min-height: 36px; }
+    body[data-interface="standard"] .app-footer { grid-template-columns: 1fr auto; gap: 2px; }
+    .result-tools { grid-row: 1; grid-column: 1 / -1; gap: 24px; }
 }
-@media (max-width: 370px) {
-    .primary-metrics dt { font-size: 12px; gap: 4px; }
-    .primary-metrics .icon { width: 14px; }
-    .endpoints .icon { display: none; }
+@media (max-width: 540px) {
+    body[data-interface="standard"] #packetLossDetail { min-height: 3em; }
+}
+@media (max-width: 410px) {
+    .app-nav nav a { font-size: 12px; padding-inline: 6px; }
+    body[data-interface="standard"] .app-nav { gap: 0; }
+    body[data-interface="standard"] #themeToggle { width: 32px; }
+    .primary-metrics dt { font-size: 12px; }
+}
+@media (max-width: 360px), (min-width: 641px) and (max-width: 800px) {
+    body[data-interface="standard"] .figure-summary { min-height: 36px; gap: 0; flex-direction: column; justify-content: start; }
+}
+@media (max-width: 360px) {
+    .app-nav nav a { font-size: 11px; padding-inline: 4px; }
+    body[data-interface="standard"] .wordmark img { width: 28px; }
+    .primary-metrics .icon { width: 13px; }
+    .primary-metrics dt { font-size: 11px; }
+    .endpoints strong { min-height: 54px; }
+}
+@media (max-height: 700px) and (max-width: 720px) {
+    body[data-interface="standard"] { --nav-height: 54px; --dial-size: 188px; }
+    body[data-interface="standard"] .result-header { gap: 8px; padding: 4px 0; }
+    body[data-interface="standard"] .action-bar { gap: 4px; }
+    .primary-metrics { row-gap: 10px; }
+    .dial #startTestBtn { font-size: 23px; }
+    body[data-run-state="running"] .dial-live { font-size: 13px; gap: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

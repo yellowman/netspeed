@@ -43,9 +43,11 @@
         </div>`;
     }
 
+    const githubLink = '<a href="https://github.com/yellowman/netspeed" target="_blank" rel="noopener">GitHub</a>';
+
     function standardNav() {
         return `<header class="app-nav">
-            <a class="wordmark" href="index.html" data-interface-link="standard"><img src="img/logo.svg" alt="NetSpeed" width="56" height="40"></a>
+            <a class="wordmark" href="index.html" data-interface-link="standard"><img src="img/logo.svg" alt="NetSpeed" width="56" height="40"><span aria-hidden="true">NetSpeed</span></a>
             <nav aria-label="Presentation">
                 <a href="index.html" data-interface-link="standard" aria-current="page">Speed test</a>
                 <a href="alternate.html" data-interface-link="alternate">Observatory</a>
@@ -84,8 +86,14 @@
         <div class="dial">
             <div class="scale dial-ticks" aria-hidden="true">
                 <svg viewBox="0 0 300 300">
-                    <circle cx="150" cy="150" r="144" pathLength="120" stroke-dasharray=".16 .84" stroke-width="9"/>
-                    <circle cx="150" cy="150" r="146" pathLength="12" stroke-dasharray=".023 .977" stroke-width="14"/>
+                    <defs><linearGradient id="dialGradient" x1="0" y1="0" x2="1" y2="1">
+                        <stop stop-color="var(--down)"/>
+                        <stop offset=".5" stop-color="var(--accent)"/>
+                        <stop offset="1" stop-color="var(--up)"/>
+                    </linearGradient></defs>
+                    <circle class="dial-orbit" cx="150" cy="150" r="145"/>
+                    <path d="M5 150a145 145 0 0 1 145-145M295 150a145 145 0 0 1-145 145"/>
+                    <circle class="dial-bead" cx="150" cy="5" r="4"/>
                 </svg>
             </div>
             <div class="scale dial-sweep" aria-hidden="true">
@@ -119,10 +127,6 @@
                     <h1 id="progressStatus" role="status">Ready to test</h1><span id="testTimestamp"></span>
                     <div class="progress-track"><div id="progressFill"></div></div>
                 </div>
-                <div class="result-tools">
-                    <button class="text-button" id="shareBtn" disabled>${icon('share')}Share result</button>
-                    <button class="text-button" id="downloadResultsBtn" disabled>${icon('save')}Export JSON</button>
-                </div>
             </div>
             <dl class="primary-metrics">${metrics.map(([name, label, id, unit, unitId]) => `
                 <div class="metric" data-metric="${name}">
@@ -131,12 +135,20 @@
                 </div>`).join('')}
             </dl>
             <div class="endpoints">
-                <div>${icon('network')}<div>Network<strong id="networkInfo">Finding network...</strong></div></div>
-                <div>${icon('server')}<div>Test server<strong id="serverLocation">Finding server...</strong></div></div>
+                <div><span>${icon('network')}Network</span><strong id="networkInfo">Finding network...</strong></div>
+                <div><span>${icon('server')}Test server</span><strong id="serverLocation">Finding server...</strong></div>
             </div>
-            <p class="measurement-signature" id="measurementSignature" hidden></p>
-            ${measurementNotes(true)}
-            <div class="hero-status-track" aria-hidden="true"><span></span></div>
+            <footer class="app-footer">
+                <div class="footer-tools">
+                    <button class="text-button" id="aboutTest">${icon('info')}How it works</button>
+                    <button class="text-button" data-open-evidence="overview">View details</button>
+                </div>
+                <div class="result-tools">
+                    <button class="text-button" id="shareBtn" disabled>${icon('share')}Share result</button>
+                    <button class="text-button" id="downloadResultsBtn" disabled>${icon('save')}Export JSON</button>
+                </div>
+                ${githubLink}
+            </footer>
         </section>`;
     }
 
@@ -156,9 +168,9 @@
         return `<dl class="instrument-readout" aria-label="Measurement readout">${readings.map(([label, id, unit, unitId, section, attributes]) => `<div class="metric"><dt><button class="figure-selection" data-inspect="${section}" ${attributes} aria-pressed="false">${label}</button></dt><dd class="metric-reading">${value(id)}<span class="metric-unit" ${unitId ? `id="${unitId}"` : ''}>${unit}</span></dd></div>`).join('')}</dl>`;
     }
 
-    function throughput(direction, title) {
+    function throughput(direction, title, standard) {
         return `<figure class="measurement-figure" data-measurement="throughput" data-direction="${direction}">
-            <figcaption><h3><button class="figure-selection" data-inspect="throughput" data-direction="${direction}">${title}</button></h3><span>Transfer samples | Mbps</span></figcaption>
+            <figcaption><h3><button class="figure-selection" data-inspect="throughput" data-direction="${direction}">${title}</button></h3><span>Transfer samples ${standard ? '(Mbps)' : '| Mbps'}</span></figcaption>
             <div class="throughput-plot" id="${direction}Sparkline" role="group" aria-label="${title} transfer rates"><span class="empty-figure">Awaiting measurement</span></div>
             <p class="measurement-strip" id="${direction}MeasurementStrip" hidden></p>
             <div class="figure-summary"><span>${value(`${direction}Sustained`)} sustained</span><span id="${direction}Range">-</span></div>
@@ -224,26 +236,27 @@
                     <div class="action-bar"><div class="action-buttons"><button class="btn btn-primary" id="startTestBtn"><span>Run test</span></button><button class="btn" id="pauseTestBtn" disabled><span>Pause</span></button><button class="text-button" id="shareBtn" disabled>Share result</button><button class="text-button" id="downloadResultsBtn" disabled>Export JSON</button><button class="text-button" data-open-evidence="overview">View details</button></div><div class="progress-inline" id="progressContainer"><span id="progressStatus" role="status">Ready to test</span><div class="progress-track"><div id="progressFill"></div></div></div></div>
                     ${terminal ? '<nav class="function-keys" aria-label="Terminal shortcuts"><button data-open-evidence="overview">F1 Details</button><button data-open-evidence="throughput">F2 Throughput</button><button data-open-evidence="latency">F3 Latency</button><button data-open-evidence="packet">F4 Packet</button><button id="terminalBack">Esc Back</button></nav>' : ''}
                 </section>`}
-                ${standard ? '<section class="connection-ribbon" id="connectionRibbon" aria-label="Observed connection paths" hidden></section>' : ''}
                 <ol class="stage-rail progress-rail" aria-label="Measurement sequence">${stages.map(([stage, label, section], index) => `<li data-progress-stage="${stage}" data-label="${label}" data-outcome="pending"><button class="stage-select" data-inspect="${section}" ${stage === 'download' || stage === 'upload' ? `data-direction="${stage}"` : stage === 'latency' ? 'data-condition="unloaded"' : stage === 'loaded-latency' ? 'data-condition="download"' : ''} aria-pressed="false"><span class="stage-marker" aria-hidden="true">${index + 1}</span><b>${terminal ? terminalLabels[stage] || label : label}</b><span data-stage-state>Pending</span><time data-stage-time></time></button></li>`).join('')}</ol>
                 <div class="measurement-layout"><div class="measurement-content">
-                    <section class="measurement-section" aria-labelledby="throughputTitle"><div class="section-heading"><h2 id="throughputTitle">Throughput</h2><span>Payload rates across measured transfers</span></div><div class="throughput-grid">${throughput('download', 'Download')}${throughput('upload', 'Upload')}</div>
+                    <section class="measurement-section" aria-labelledby="throughputTitle"><div class="section-heading"><h2 id="throughputTitle">Throughput</h2><span>Payload rates across measured transfers</span></div><div class="throughput-grid">${throughput('download', 'Download', standard)}${throughput('upload', 'Upload', standard)}</div>
                         ${expert ? '<section class="acquisition-ledger" aria-labelledby="acquisitionTitle"><div class="section-heading"><h3 id="acquisitionTitle">Load-window ledger</h3><span>Aggregate payload / wall time</span></div><div id="acquisitionLedger">No load windows recorded.</div></section>' : ''}
                     </section>
-                    <section class="measurement-section" aria-labelledby="latencyTitle"><div class="section-heading"><h2 id="latencyTitle">Latency under load</h2><span>Median and distribution | ms</span></div><div class="latency-grid">${latency('unloaded', 'Unloaded')}${latency('download', 'During download')}${latency('upload', 'During upload')}</div></section>
+                    <section class="measurement-section" aria-labelledby="latencyTitle"><div class="section-heading"><h2 id="latencyTitle">Latency under load</h2><span>Median and distribution ${standard ? '(ms)' : '| ms'}</span></div><div class="latency-grid">${latency('unloaded', 'Unloaded')}${latency('download', 'During download')}${latency('upload', 'During upload')}</div></section>
                     <section class="measurement-section measurement-ledger" aria-labelledby="deliveryTitle"><div class="section-heading"><h2 id="deliveryTitle"><button class="figure-selection" data-inspect="packet">Packet delivery</button></h2><span id="packetLossBadge">Not measured</span></div><p id="packetLossDetail">Directional delivery is measured separately from HTTP throughput.</p><dl class="delivery-summary">${row('Packets received', 'packetsReceived')}${row('Median RTT', 'rttMedian')}${row('p90 RTT', 'rttP90')}${row('Path', 'connectionPath')}</dl><button class="evidence-link text-button" data-open-evidence="packet">View packet and connection evidence</button></section>
                 </div><aside class="measurement-evidence evidence-inspector" aria-labelledby="inspectorTitle"><div class="section-heading">${expert ? '<p class="inspector-kicker">Measurement inspector</p>' : ''}<h2 id="inspectorTitle">${expert ? 'Download' : 'Overview'} / evidence</h2></div><div id="inspectorContent">Select a measurement or stage to inspect its evidence.</div><button class="text-button" id="inspectorDetailsBtn" data-open-evidence="${expert ? 'throughput' : 'overview'}">Open full details</button></aside></div>
                 ${expert ? '<section class="evidence-stream" aria-labelledby="streamTitle"><div class="section-heading"><h2 id="streamTitle">Observation stream</h2><span>Client callback times | <button class="text-button" data-open-evidence="overview">Full history</button></span></div><div id="recentEvents">Waiting for recorded observations.</div></section>' : ''}
+                ${standard ? `
+                    <section class="connection-ribbon" id="connectionRibbon" aria-label="Observed connection paths" hidden></section>
+                    <p class="measurement-signature" id="measurementSignature" hidden></p>
+                    ${measurementNotes(true)}
+                ` : ''}
                 <details class="details-workspace details-section" id="detailsWorkspace" ${expert ? 'open' : ''}><summary>Details &amp; evidence</summary>
                     ${terminal ? `<label class="inspection-command">SHOW <select id="consoleSection" aria-label="Inspection section">${sections.map(([id, label]) => `<option value="${id}">${label.toUpperCase()}</option>`).join('')}</select></label>` : ''}
                     <div class="evidence-tabs" role="tablist" aria-label="Measurement details">${sections.map(([id, label], index) => `<button id="tab-${id}" role="tab" aria-controls="panel-${id}" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}" data-evidence-tab="${id}">${label}</button>`).join('')}</div>
                     ${sections.map(([id]) => `<section class="evidence-panel" id="panel-${id}" role="tabpanel" aria-labelledby="tab-${id}" tabindex="0" ${id === 'overview' ? '' : 'hidden'}>${panels[id]}</section>`).join('')}
                 </details>
             </main>
-            <footer class="app-footer">${standard ? `<div class="footer-tools">
-                <button class="text-button" id="aboutTest">${icon('info')}How it works</button>
-                <button class="text-button" data-open-evidence="overview">View details</button>
-            </div>` : `<nav aria-label="Presentation"><a href="index.html" data-interface-link="standard" ${variant === 'standard' ? 'aria-current="page"' : ''}>Standard</a><a href="alternate.html" data-interface-link="alternate" ${expert ? 'aria-current="page"' : ''}>Observatory</a><a href="phosphor.html" data-interface-link="phosphor" ${terminal ? 'aria-current="page"' : ''}>Phosphor</a></nav>`}<a href="https://github.com/yellowman/netspeed" target="_blank" rel="noopener">GitHub</a></footer>
+            ${standard ? '' : `<footer class="app-footer"><nav aria-label="Presentation"><a href="index.html" data-interface-link="standard">Standard</a><a href="alternate.html" data-interface-link="alternate" ${expert ? 'aria-current="page"' : ''}>Observatory</a><a href="phosphor.html" data-interface-link="phosphor" ${terminal ? 'aria-current="page"' : ''}>Phosphor</a></nav>${githubLink}</footer>`}
         </div>
         <div class="modal" id="learnMoreModal" role="dialog" aria-modal="true" aria-labelledby="methodologyTitle" hidden><div class="modal-backdrop"></div><div class="modal-content"><button class="text-button" id="modalClose" aria-label="Close methodology">Close</button><h2 id="methodologyTitle">What this test measures</h2><p>Throughput is payload delivered over measured transfers. Latency is measured on a warmed connection; loaded latency accepts probes that overlap a transfer. Packet delivery uses a separate WebRTC path.</p><p>Transport, timing, sample counts, and verification evidence help explain each result. Missing or below-resolution samples are not invented measurements.</p><p>Results describe this path and this moment, not a guarantee of future performance.</p></div></div>
         <div class="toast" id="toast" role="status"><span class="toast-message"></span></div>`;
