@@ -67,9 +67,12 @@ func TestEmbeddedTURNPacketLoss(t *testing.T) {
 	}
 	var result struct {
 		PacketLoss *struct {
-			Sent           int  `json:"sent"`
-			FrameSizeBytes int  `json:"frameSizeBytes"`
-			Unavailable    bool `json:"unavailable"`
+			Sent                 int  `json:"sent"`
+			Received             int  `json:"received"`
+			ForwardReceived      int  `json:"forwardReceived"`
+			AcknowledgementsSent int  `json:"acknowledgementsSent"`
+			FrameSizeBytes       int  `json:"frameSizeBytes"`
+			Unavailable          bool `json:"unavailable"`
 		} `json:"packetLoss"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
@@ -78,7 +81,9 @@ func TestEmbeddedTURNPacketLoss(t *testing.T) {
 	if result.PacketLoss == nil || result.PacketLoss.Unavailable {
 		t.Fatalf("packet-loss result is unavailable: %s", output)
 	}
-	if result.PacketLoss.Sent <= 0 || result.PacketLoss.FrameSizeBytes != 1200 {
+	loss := result.PacketLoss
+	if loss.FrameSizeBytes != 1200 || loss.Received <= 0 || loss.Received > loss.AcknowledgementsSent ||
+		loss.AcknowledgementsSent > loss.ForwardReceived || loss.ForwardReceived > loss.Sent {
 		t.Fatalf("unexpected packet-loss counters: %s", output)
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+
+	"github.com/yellowman/netspeed/cmd/netspeed/internal/relay"
 )
 
 type turnCredentials struct {
@@ -46,13 +48,13 @@ func measureTURNLoopback(ctx context.Context, client *http.Client, o options) pa
 	if len(urls) == 0 {
 		return unavailablePacket("TURN credentials contain no UDP relay URL")
 	}
-	cfg := webrtc.Configuration{ICEServers: []webrtc.ICEServer{{URLs: urls, Username: creds.Username, Credential: creds.Credential, CredentialType: webrtc.ICECredentialTypePassword}}, ICETransportPolicy: webrtc.ICETransportPolicyRelay}
-	sender, err := webrtc.NewPeerConnection(cfg)
+	server := webrtc.ICEServer{URLs: urls, Username: creds.Username, Credential: creds.Credential, CredentialType: webrtc.ICECredentialTypePassword}
+	sender, err := relay.NewPeerConnection(server)
 	if err != nil {
 		return unavailablePacket(err.Error())
 	}
 	defer sender.Close()
-	receiver, err := webrtc.NewPeerConnection(cfg)
+	receiver, err := relay.NewPeerConnection(server)
 	if err != nil {
 		return unavailablePacket(err.Error())
 	}

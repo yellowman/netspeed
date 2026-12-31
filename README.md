@@ -429,6 +429,11 @@ the relay local, explicitly bind it to loopback. With an HTTP wildcard
 ./bin/netspeedd -embedded-turn-addr 127.0.0.1:3478
 ```
 
+When the embedded relay binds and advertises the same IP, the WebRTC
+peer uses that address directly. It does not need to enumerate network
+interfaces or send a STUN request to itself. Wildcard TURN binds, separate
+advertised addresses and external ICE servers keep normal discovery.
+
 Explicit TURN settings override automatic selection. For a custom
 non-loopback listener, specify both the bind address and the IP that
 clients can reach. There is a combined inbound/outbound rate ceiling across both transports.

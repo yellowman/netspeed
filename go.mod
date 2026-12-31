@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/oschwald/geoip2-golang/v2 v2.6.1
+	github.com/pion/ice/v4 v4.4.11
 	github.com/pion/transport/v5 v5.1.7
 	github.com/pion/turn/v5 v5.1.5
 	github.com/pion/webrtc/v4 v4.2.32
@@ -15,7 +16,6 @@ require (
 	github.com/oschwald/maxminddb-golang/v2 v2.10.1 // indirect
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
-	github.com/pion/ice/v4 v4.4.11 // indirect
 	github.com/pion/interceptor v0.1.54 // indirect
 	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/mdns/v2 v2.2.2 // indirect

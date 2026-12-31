@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -55,6 +56,31 @@ type Server struct {
 	dependencyCloser func() error
 }
 
+// The embedded relay and the packet-test peer run on the same host. Use
+// the bound IP directly when that is also the advertised relay address.
+// Wildcards, explicit NAT mappings and external ICE require normal discovery.
+func embeddedPeerIP(cfg *config.Config) net.IP {
+	if !cfg.EmbeddedTurn || cfg.EmbeddedTurnPort == "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(cfg.EmbeddedTurnAddr)
+	if err != nil {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() {
+		return nil
+	}
+	// The relay defaults to advertising the listener on loopback.
+	if cfg.EmbeddedTurnPublicIP == "" && ip.IsLoopback() {
+		return ip
+	}
+	if ip.Equal(net.ParseIP(strings.Trim(cfg.EmbeddedTurnPublicIP, "[]"))) {
+		return ip
+	}
+	return nil
+}
+
 // New creates a new Server with the given configuration.
 func New(cfg *config.Config) (*Server, error) {
 	if cfg == nil {
@@ -85,7 +111,8 @@ func New(cfg *config.Config) (*Server, error) {
 	webrtcCfg := webrtc.DefaultConfig()
 	webrtcCfg.MaxSessions = cfg.MaxWebRTCSessions
 	webrtcCfg.MaxSessionsPerClient = cfg.MaxWebRTCSessionsPerClient
-	if len(cfg.TurnServers) > 0 {
+	webrtcCfg.LocalIP = embeddedPeerIP(cfg)
+	if webrtcCfg.LocalIP == nil && len(cfg.TurnServers) > 0 {
 		// Public STUN servers do not need credentials and can be installed on the
 		// server-side peer immediately. TURN credentials remain short-lived and
 		// are issued to clients by /api/turn/credentials.

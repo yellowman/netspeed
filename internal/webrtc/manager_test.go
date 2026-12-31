@@ -3,6 +3,7 @@ package webrtc
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -995,5 +996,48 @@ func TestCompletePacketLossSessionRequiresCreatingClient(t *testing.T) {
 	}
 	if got := peer.closeCount.Load(); got != 1 {
 		t.Fatalf("peer close count=%d; want 1", got)
+	}
+}
+
+// Exercise the real Pion answer path, including candidate gathering. This
+// must also work on hosts that have only a loopback interface.
+func TestEmbeddedPeerAnswer(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.LocalIP = net.ParseIP("127.0.0.1")
+	var settings pion.SettingEngine
+	settings.SetNet(&boundNetwork{ip: cfg.LocalIP})
+	settings.SetIncludeLoopbackCandidate(true)
+	caller, err := pion.NewAPI(pion.WithSettingEngine(settings)).NewPeerConnection(pion.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer caller.Close()
+	if _, err := caller.CreateDataChannel("packet-loss", nil); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := caller.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(cfg)
+	defer manager.Shutdown()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	answer, _, err := manager.HandleOffer(ctx, offer.SDP, "quick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for line := range strings.SplitSeq(answer, "\r\n") {
+		if strings.HasPrefix(line, "a=candidate:") {
+			fields := strings.Fields(line)
+			if len(fields) < 8 || fields[4] != cfg.LocalIP.String() || fields[7] != "host" {
+				t.Fatal("unexpected packet-test candidate", line)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no candidate for the embedded peer")
 	}
 }

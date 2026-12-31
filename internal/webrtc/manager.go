@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"sync"
 	"time"
 
@@ -63,6 +64,7 @@ func (state SessionState) String() string {
 // Config holds WebRTC manager configuration.
 type Config struct {
 	ICEServers           []pion.ICEServer
+	LocalIP              net.IP        // Only when the embedded relay and peer share this address.
 	IdleTimeout          time.Duration // Close session if no packets or state activity occurs for this duration.
 	MaxSessionTime       time.Duration // Maximum session lifetime (safety net).
 	CleanupTicker        time.Duration // How often to scan for expired sessions.
@@ -237,8 +239,7 @@ type PacketLossSnapshot struct {
 // NewManager creates a new WebRTC manager.
 func NewManager(config Config) *Manager {
 	return newManager(config, managerDependencies{
-		factory: pionPeerConnectionFactory{},
-		now:     time.Now,
+		now: time.Now,
 		afterFunc: func(duration time.Duration, callback func()) stoppableTimer {
 			return time.AfterFunc(duration, callback)
 		},
@@ -249,7 +250,7 @@ func NewManager(config Config) *Manager {
 func newManager(config Config, dependencies managerDependencies) *Manager {
 	config = normalizeConfig(config)
 	if dependencies.factory == nil {
-		dependencies.factory = pionPeerConnectionFactory{}
+		dependencies.factory = pionPeerConnectionFactory{localIP: config.LocalIP}
 	}
 	if dependencies.now == nil {
 		dependencies.now = time.Now

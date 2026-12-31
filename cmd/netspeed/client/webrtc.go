@@ -13,6 +13,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"github.com/yellowman/netspeed/cmd/netspeed/internal/relay"
 	"github.com/yellowman/netspeed/internal/measurement"
 	"github.com/yellowman/netspeed/internal/protocol"
 )
@@ -259,13 +260,10 @@ func (c *Client) runPacketLossTestWebRTC(ctx context.Context) (*PacketLossResult
 		return &PacketLossResult{Unavailable: true, Reason: "TURN relay is not configured"}, nil
 	}
 
-	peerConnection, err := webrtc.NewPeerConnection(webrtc.Configuration{
-		ICEServers: []webrtc.ICEServer{{
-			URLs:       credentials.Servers,
-			Username:   credentials.Username,
-			Credential: credentials.Credential,
-		}},
-		ICETransportPolicy: webrtc.ICETransportPolicyRelay,
+	peerConnection, err := relay.NewPeerConnection(webrtc.ICEServer{
+		URLs:       credentials.Servers,
+		Username:   credentials.Username,
+		Credential: credentials.Credential,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create peer connection: %w", err)
