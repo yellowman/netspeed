@@ -347,7 +347,8 @@ for each empty reading. Reserve the positions of the timestamp, share and
 export buttons from the start. Hide the plots until testing begins.
 
 During a run, show the active stage and the percentage of stages finished
-in the dial. Rotate the outer ring and progress arc in opposite directions.
+in the dial. Keep the fine tick marks, longer major ticks, and gradient rim.
+Rotate the tick marks and progress arc in opposite directions.
 Show sample counts as the engine reports them. Keep the waveform drifting
 behind the dial during the test and after completion.
 

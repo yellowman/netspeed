@@ -150,7 +150,7 @@ source in `geoIpLookupIp`. If neither side has a public IP, no public network
 is inferred. Without an ASN match the browser displays **Unknown**.
 
 Standard opens with a single **Run test** control. During a test the dial
-shows progress through the measurement stages. Its outer ring and progress arc
+shows progress through the measurement stages. Its ticks and progress arc
 rotate in opposite directions. At completion the dial stops, the center
 offers **Run again**, and the waves continue moving. These animations
 start automatically in both Chrome and Firefox, even if a previous version

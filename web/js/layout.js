@@ -86,14 +86,8 @@
         <div class="dial">
             <div class="scale dial-ticks" aria-hidden="true">
                 <svg viewBox="0 0 300 300">
-                    <defs><linearGradient id="dialGradient" x1="0" y1="0" x2="1" y2="1">
-                        <stop stop-color="var(--down)"/>
-                        <stop offset=".5" stop-color="var(--accent)"/>
-                        <stop offset="1" stop-color="var(--up)"/>
-                    </linearGradient></defs>
-                    <circle class="dial-orbit" cx="150" cy="150" r="145"/>
-                    <path d="M5 150a145 145 0 0 1 145-145M295 150a145 145 0 0 1-145 145"/>
-                    <circle class="dial-bead" cx="150" cy="5" r="4"/>
+                    <circle cx="150" cy="150" r="144" pathLength="120" stroke-dasharray=".16 .84" stroke-width="9"/>
+                    <circle cx="150" cy="150" r="146" pathLength="12" stroke-dasharray=".023 .977" stroke-width="14"/>
                 </svg>
             </div>
             <div class="scale dial-sweep" aria-hidden="true">

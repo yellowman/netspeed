@@ -69,6 +69,8 @@ for (const [pageName, variant] of [['index.html', 'standard'], ['alternate.html'
         assert.match(html, /id="connectionRibbon"/);
         assert.match(html, /id="measurementSignature"/);
         assert.match(html, /class="dial-progress"/);
+        assert.match(html, /pathLength="120" stroke-dasharray="\.16 \.84"/);
+        assert.match(html, /pathLength="12" stroke-dasharray="\.023 \.977"/);
         assert.match(html, /data-progress-percent/);
         assert.doesNotMatch(html, /hero-status-track/);
     }
