@@ -184,6 +184,77 @@ func (c *Client) reportPacketTest(
 	return report, nil
 }
 
+// Pion and libdatachannel account for different layers of buffering.
+// Only apply backpressure if advancing replies show a real delay increase
+// AND submissions have run ahead of the path's baseline bandwidth-delay
+// product. Neither missing replies nor a high, steady RTT imply a queue.
+const (
+	probeInterval    = 10 * time.Millisecond
+	queueHeadroom    = 32 * probeInterval
+	feedbackLifetime = time.Second
+	probeHighWater   = 48 * protocol.PacketFrameSize
+	probeBufferLimit = 64 * protocol.PacketFrameSize
+)
+
+type probeFeedback struct {
+	through          int
+	advanced         time.Time
+	baseline, latest time.Duration
+}
+
+func (f *probeFeedback) observe(seq int, sent, received time.Time) {
+	if seq < f.through || received.Before(sent) {
+		return
+	}
+	f.latest = received.Sub(sent)
+	if f.through == 0 || f.latest < f.baseline {
+		f.baseline = f.latest
+	}
+	f.through, f.advanced = seq+1, received
+}
+
+func (f *probeFeedback) deadline(sent int) time.Time {
+	if f.latest < f.baseline+queueHeadroom ||
+		time.Duration(sent-f.through)*probeInterval < f.baseline+queueHeadroom {
+		return time.Time{}
+	}
+	// A silent peer cannot hold the train indefinitely.
+	return f.advanced.Add(feedbackLifetime)
+}
+
+// BufferedAmount may include data already echoed by the application.
+// Recheck on the transport's low-water event, even without any replies.
+// Install that handler before sampling the queue so a drain cannot race us.
+func waitForSendBuffer(ctx context.Context, progress, failed <-chan struct{}, buffered func() uint64, pacing *ProbePacing, limit time.Duration) string {
+	amount := buffered()
+	if amount >= probeBufferLimit {
+		return "backlog"
+	}
+	if amount < probeHighWater {
+		return ""
+	}
+	pacing.BufferWaits++
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return "interrupted"
+		case <-failed:
+			return "interrupted"
+		case <-progress:
+			if buffered() < probeHighWater {
+				return ""
+			}
+		case <-timer.C:
+			if buffered() < probeHighWater {
+				return ""
+			}
+			return "backlog"
+		}
+	}
+}
+
 // A successful Send is only admission to SCTP. An echo proves delivery
 // even if a transport acknowledgement is still outstanding. With missing
 // echoes, allow a quiet interval after progress, subject to a hard limit.
@@ -381,6 +452,7 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 	receiveTimes := make(map[uint32]time.Time)
 	acknowledgements := make(map[uint32]protocol.PacketFrame)
 	var packetMu sync.Mutex
+	var feedback probeFeedback
 	progress := make(chan struct{}, 1)
 	notify := func() {
 		select {
@@ -388,6 +460,7 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 		default:
 		}
 	}
+	dataChannel.SetBufferedAmountLowThreshold(probeHighWater - 1)
 	dataChannel.OnBufferedAmountLow(notify)
 	dataChannel.OnMessage(func(message webrtc.DataChannelMessage) {
 		receivedAt := time.Now()
@@ -406,6 +479,7 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 		}
 		acknowledgements[frame.Sequence] = frame
 		receiveTimes[frame.Sequence] = receivedAt
+		feedback.observe(int(frame.Sequence), sendTimes[frame.Sequence], receivedAt)
 		packetMu.Unlock()
 		notify()
 	})
@@ -487,21 +561,49 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 		result.DeliveryTransport = "tcp"
 		result.Connectivity = "unverified"
 	}
-	const packetInterval = 10 * time.Millisecond
+	result.Pacing = &ProbePacing{}
+	var first, last time.Time
 	actualSent := 0
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 sendLoop:
-	for sequence := 0; sequence < packetCount; sequence++ {
-		if sequence > 0 {
+	for actualSent < packetCount {
+		if actualSent > 0 {
+			// Charge the time spent inside Send against the interval.
+			timer.Reset(time.Until(last.Add(probeInterval)))
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				break sendLoop
 			case <-iceFailed:
 				break sendLoop
-			case <-time.After(packetInterval):
+			case <-timer.C:
 			}
 		}
-		if dataChannel.BufferedAmount() >= 64*protocol.PacketFrameSize {
-			result.Completion = "backlog"
+		waited := false
+		for actualSent >= int(queueHeadroom/probeInterval) {
+			packetMu.Lock()
+			until := feedback.deadline(actualSent)
+			packetMu.Unlock()
+			left := time.Until(until)
+			if left <= 0 {
+				break
+			}
+			if !waited {
+				result.Pacing.WindowWaits++
+				waited = true
+			}
+			timer.Reset(left)
+			select {
+			case <-ctx.Done():
+				break sendLoop
+			case <-iceFailed:
+				break sendLoop
+			case <-progress:
+			case <-timer.C:
+			}
+		}
+		if cause := waitForSendBuffer(ctx, progress, iceFailed, dataChannel.BufferedAmount, result.Pacing, 3*time.Second); cause != "" {
+			result.Completion = cause
 			break
 		}
 		sentAt := time.Now()
@@ -517,11 +619,19 @@ sendLoop:
 			result.Completion = "send-failed"
 			break
 		}
+		if actualSent == 0 {
+			first = sentAt
+		} else {
+			result.Pacing.MaxSendGapMs = max(result.Pacing.MaxSendGapMs, sentAt.Sub(last).Milliseconds())
+		}
+		last = sentAt
+		result.Pacing.SendDurationMs = last.Sub(first).Milliseconds()
 		actualSent++
 		if c.cfg.OnProgress != nil {
 			c.cfg.OnProgress("packet-loss", actualSent, packetCount, 0)
 		}
 	}
+	dataChannel.SetBufferedAmountLowThreshold(0)
 	if actualSent == packetCount {
 		result.Completion = waitForReplies(ctx, progress, iceFailed, func() bool {
 			packetMu.Lock()
@@ -531,14 +641,20 @@ sendLoop:
 	} else if result.Completion == "" {
 		result.Completion = "interrupted"
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
+	// Context expiry after a submission cannot erase local evidence or
+	// trigger another path. Daemon counters and loss remain unavailable.
+	result.FrameSizeBytes = protocol.PacketFrameSize
 	result.BufferedBytes = dataChannel.BufferedAmount()
 	packetMu.Lock()
 	ackCount := len(acknowledgements)
 	result.Sent, result.Submitted, result.ForwardSent = actualSent, actualSent, actualSent
 	result.Received, result.AcknowledgementsReceived = ackCount, ackCount
+	if err := ctx.Err(); err != nil {
+		packetMu.Unlock()
+		result.Completion = "interrupted"
+		result.Reason = err.Error()
+		return result, nil
+	}
 	if actualSent != packetCount || result.Completion == "interrupted" {
 		packetMu.Unlock()
 		result.Reason = "Packet test incomplete: " + result.Completion

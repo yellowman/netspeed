@@ -3,8 +3,9 @@ package relay
 
 import (
 	"github.com/pion/ice/v4"
-	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
+
+	"github.com/yellowman/netspeed/internal/iceudp"
 )
 
 // NewPeerConnection uses ordinary sockets and lets the kernel route to the
@@ -12,7 +13,7 @@ import (
 // advertise, so they need neither an interface inventory nor multicast DNS.
 func NewPeerConnection(server webrtc.ICEServer) (*webrtc.PeerConnection, error) {
 	var settings webrtc.SettingEngine
-	settings.SetNet(&stdnet.Net{})
+	settings.SetNet(&iceudp.Network{})
 	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	return api.NewPeerConnection(webrtc.Configuration{

@@ -479,12 +479,36 @@ hardening are defined by
 [`SERVICE_HARDENING.md`](SERVICE_HARDENING.md).
 
 Direct UDP and TURN/UDP submit 1,000 probes each. TURN/TCP submits eight
-probes for a connectivity check. All use 10 ms spacing. No path retries a
+probes for a connectivity check. All target 10 ms spacing. No path retries a
 failed send. `sent` and `forwardSent` alias `submitted`, the number of
 messages accepted by the local data channel. `acknowledgementsSent` counts
 successful ACK submissions at the daemon. Neither counter proves delivery.
 A unique valid ACK for a submitted sequence always counts as received,
 even if its timing sample is unusable.
+
+Send time counts toward the interval. Browser timers and new replies
+can both trigger due sends. A late browser callback can submit up to four
+due probes, then discards any remaining schedule debt.
+
+Clients track the highest sequence echoed so far. Only a new high
+sequence updates the current RTT and the minimum RTT. The feedback
+check pauses submissions when both the current RTT and the time represented by its lead
+(probes submitted beyond that sequence times 10 ms) reach the minimum
+RTT plus 320 ms. A new high sequence prompts an immediate recheck.
+After one second without such progress the feedback expires. A high
+steady RTT, missing probes or reordering alone cannot trigger this pause.
+The local transport queue is checked independently. At 48 frames of
+buffered data the client waits for the low-water event, then resumes
+once the queue falls below 48 frames. A queue still at or above this
+threshold after three seconds fails the test. The hard 64-frame limit
+and the completion deadlines still apply.
+
+In `packetLoss.pacing`, `sendDurationMs` measures the interval from first
+to last successful submission, `maxSendGapMs` is the longest interval
+between successive submissions. `windowWaits` counts submissions
+delayed by reply feedback and `bufferWaits` counts waits for the local
+queue to drain. These are local measurements. They do
+not timestamp network transmission.
 
 Clients finish as soon as all replies arrive (`completion: acknowledged`).
 Otherwise UDP waits for three seconds of quiet after the last submission,
@@ -494,7 +518,8 @@ score UDP loss. A silent UDP path with empty buffers can report 100% loss.
 If a sender reaches 64 frames of buffered data before the next submission,
 the attempt stops. A failed submission, interrupted channel, unresolved
 buffered data with missing replies, ACK submission error, or hard deadline
-makes loss unavailable. Inspect `completion`, `sendFailures`,
+makes loss unavailable. On interruption the client preserves local
+submission and reply counts, even if no daemon report is available. Inspect `completion`, `sendFailures`,
 `ackSendFailures`, `bufferedBytes` and `ackBufferedBytes`. Transport buffers
 may still include frames whose delivery the peer has already confirmed.
 

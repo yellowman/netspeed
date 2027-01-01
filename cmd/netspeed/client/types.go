@@ -160,38 +160,47 @@ type RTTStats struct {
 	P90    float64 `json:"p90"`
 }
 
+// ProbePacing describes the submission loop, independently of network RTT.
+type ProbePacing struct {
+	SendDurationMs int64 `json:"sendDurationMs"`
+	MaxSendGapMs   int64 `json:"maxSendGapMs"`
+	WindowWaits    int   `json:"windowWaits"`
+	BufferWaits    int   `json:"bufferWaits"`
+}
+
 // PacketLossResult holds the three loss definitions produced by the exact-size
 // WebRTC packet test. Sent/Received/LossPercent remain aliases for round-trip
 // transaction loss for compatibility with existing result consumers.
 type PacketLossResult struct {
-	Submitted                         int      `json:"submitted"`
-	SendFailures                      int      `json:"sendFailures"`
-	BufferedBytes                     uint64   `json:"bufferedBytes"`
-	AckBufferedBytes                  uint64   `json:"ackBufferedBytes"`
-	Completion                        string   `json:"completion,omitempty"`
-	Connectivity                      string   `json:"connectivity,omitempty"`
-	DeliveryTransport                 string   `json:"deliveryTransport,omitempty"`
-	Path                              string   `json:"path,omitempty"`
-	FallbackReason                    string   `json:"fallbackReason,omitempty"`
-	Sent                              int      `json:"sent"`
-	Received                          int      `json:"received"`
-	LossPercent                       float64  `json:"lossPercent"`
-	TransactionLossPercent            float64  `json:"transactionLossPercent"`
-	ForwardSent                       int      `json:"forwardSent"`
-	ForwardReceived                   int      `json:"forwardReceived"`
-	ForwardLossPercent                *float64 `json:"forwardLossPercent"`
-	AcknowledgementsSent              int      `json:"acknowledgementsSent"`
-	AcknowledgementsReceived          int      `json:"acknowledgementsReceived"`
-	ReverseAcknowledgementLossPercent *float64 `json:"reverseAcknowledgementLossPercent"`
-	FrameSizeBytes                    int      `json:"frameSizeBytes"`
-	DuplicateFrames                   int      `json:"duplicateFrames"`
-	InvalidFrames                     int      `json:"invalidFrames"`
-	AckSendFailures                   int      `json:"ackSendFailures"`
-	RTTStatsMs                        RTTStats `json:"rttStatsMs"`
-	JitterMs                          float64  `json:"jitterMs"`
-	TestID                            string   `json:"testId,omitempty"`
-	Unavailable                       bool     `json:"unavailable,omitempty"`
-	Reason                            string   `json:"reason,omitempty"`
+	Pacing                            *ProbePacing `json:"pacing,omitempty"`
+	Submitted                         int          `json:"submitted"`
+	SendFailures                      int          `json:"sendFailures"`
+	BufferedBytes                     uint64       `json:"bufferedBytes"`
+	AckBufferedBytes                  uint64       `json:"ackBufferedBytes"`
+	Completion                        string       `json:"completion,omitempty"`
+	Connectivity                      string       `json:"connectivity,omitempty"`
+	DeliveryTransport                 string       `json:"deliveryTransport,omitempty"`
+	Path                              string       `json:"path,omitempty"`
+	FallbackReason                    string       `json:"fallbackReason,omitempty"`
+	Sent                              int          `json:"sent"`
+	Received                          int          `json:"received"`
+	LossPercent                       float64      `json:"lossPercent"`
+	TransactionLossPercent            float64      `json:"transactionLossPercent"`
+	ForwardSent                       int          `json:"forwardSent"`
+	ForwardReceived                   int          `json:"forwardReceived"`
+	ForwardLossPercent                *float64     `json:"forwardLossPercent"`
+	AcknowledgementsSent              int          `json:"acknowledgementsSent"`
+	AcknowledgementsReceived          int          `json:"acknowledgementsReceived"`
+	ReverseAcknowledgementLossPercent *float64     `json:"reverseAcknowledgementLossPercent"`
+	FrameSizeBytes                    int          `json:"frameSizeBytes"`
+	DuplicateFrames                   int          `json:"duplicateFrames"`
+	InvalidFrames                     int          `json:"invalidFrames"`
+	AckSendFailures                   int          `json:"ackSendFailures"`
+	RTTStatsMs                        RTTStats     `json:"rttStatsMs"`
+	JitterMs                          float64      `json:"jitterMs"`
+	TestID                            string       `json:"testId,omitempty"`
+	Unavailable                       bool         `json:"unavailable,omitempty"`
+	Reason                            string       `json:"reason,omitempty"`
 }
 
 // MarshalJSON keeps a measured 0% loss distinct from an unavailable test.

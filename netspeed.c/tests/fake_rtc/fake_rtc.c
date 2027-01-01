@@ -152,7 +152,17 @@ int rtcSetMessageCallback(int id, rtcMessageCallbackFunc cb)
 int rtcGetBufferedAmount(int id)
 {
     (void)id;
+    /* A drain races the first observation of the high-water mark. */
+    static int samples;
+    if (getenv("TEST_DRAIN") && samples++ == 0) return 48 * TEST_FRAME_SIZE;
     return getenv("TEST_BACKLOG") ? 64 * TEST_FRAME_SIZE : 0;
+}
+
+int rtcSetBufferedAmountLowThreshold(int id, int amount)
+{
+    (void)id;
+    (void)amount;
+    return 0;
 }
 
 int rtcSetBufferedAmountLowCallback(int id, rtcOpenCallbackFunc cb)

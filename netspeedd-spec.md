@@ -977,7 +977,10 @@ acknowledgement denominator.
 #### 1.4.2 test and report
 
 The clients submit 1,000 UDP probes or eight TURN/TCP connectivity
-probes at 10 ms intervals. After the last ACK or a bounded drain they
+probes with a target interval of 10 ms. The embedded TURN listener,
+relay allocations and ICE sockets request 1 MiB of UDP receive buffer
+space to absorb bursts. The OS may cap this value. After the last ACK
+or a bounded drain the clients
 call `POST /api/packet-test/report` with the test ID, selected path in
 `transportProtocol`, counts and RTT summary. TURN/TCP reports send a null
 loss percentage. The daemon seals the session after any in-flight ACK

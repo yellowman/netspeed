@@ -16,9 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/pion/transport/v5/stdnet"
 	pionturn "github.com/pion/turn/v5"
 
+	"github.com/yellowman/netspeed/internal/iceudp"
 	"github.com/yellowman/netspeed/internal/telemetry"
 )
 
@@ -96,7 +96,8 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 
-	connection, err := net.ListenUDP("udp", udpAddr)
+	network := &iceudp.Network{}
+	connection, err := network.ListenUDP("udp", udpAddr)
 	if err != nil {
 		return nil, fmt.Errorf("listen on TURN UDP address: %w", err)
 	}
@@ -110,7 +111,7 @@ func New(cfg Config) (*Server, error) {
 	// operations need no interface cache. Enumerating interfaces here would
 	// prevent startup in sandboxes that allow sockets but restrict netlink.
 	relayAddressGenerator := &pionturn.RelayAddressGeneratorStatic{
-		Net:          &stdnet.Net{},
+		Net:          network,
 		RelayAddress: relayIP,
 		Address:      relayBindAddress,
 	}

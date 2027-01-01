@@ -185,6 +185,13 @@ typedef struct {
     int ack_count;
     int rtt_count;
     unsigned int progress;
+    int through;
+    int64_t last_advance_ms;
+    double baseline_ms;
+    double latest_ms;
+    bool waiting;
+    int window_waits;
+    int buffer_waits;
 } rtc_state_t;
 
 static bool config_canceled(const packet_loss_config_t *config)
@@ -342,7 +349,7 @@ static void RTC_API drained_callback(int id, void *opaque)
     rtc_state_t *rtc = opaque;
     pthread_mutex_lock(&rtc->mutex);
     rtc->progress++;
-    timing_event_signal(rtc->wake);
+    if (rtc->waiting) timing_event_signal(rtc->wake);
     pthread_mutex_unlock(&rtc->mutex);
 }
 
@@ -365,10 +372,17 @@ static void RTC_API message_callback(int id, const char *message, int size, void
         double rtt_ms = timing_diff_ms(&rtc->sent_monotonic[sequence], &now);
         rtc->ack_seen[sequence] = true;
         rtc->ack_count++;
+        if ((int)sequence >= rtc->through) {
+            if (rtc->through == 0 || rtt_ms < rtc->baseline_ms)
+                rtc->baseline_ms = rtt_ms;
+            rtc->latest_ms = rtt_ms;
+            rtc->through = (int)sequence + 1;
+            rtc->last_advance_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+        }
         rtc->progress++;
         if (rtt_ms > 0 && rtt_ms < 30000)
             rtc->rtts[rtc->rtt_count++] = rtt_ms;
-        timing_event_signal(rtc->wake);
+        if (rtc->waiting) timing_event_signal(rtc->wake);
     }
     pthread_mutex_unlock(&rtc->mutex);
 }
@@ -381,6 +395,89 @@ static int64_t packet_deadline(const packet_loss_config_t *config, int timeout_m
     return end < limit ? end : limit;
 }
 
+/* Gate only on excess lead AND increased RTT on advancing replies.
+ * Loss or a high but steady path RTT alone must not change cadence. */
+#define QUEUE_HEADROOM_MS 320
+#define FEEDBACK_LIFETIME_MS 1000
+
+static int64_t probe_time_ms(const struct timespec *ts)
+{
+    return (int64_t)ts->tv_sec * 1000 + ts->tv_nsec / 1000000;
+}
+
+static bool wait_probe_slot(const packet_loss_config_t *config, rtc_state_t *rtc, int sent)
+{
+    if (sent) {
+        int64_t due = probe_time_ms(&rtc->sent_monotonic[sent - 1]) + PACKET_LOSS_INTERVAL_MS;
+        int64_t delay = due - timing_monotonic_ms();
+        if (delay > 0) timing_sleep_ms((int)delay);
+    }
+    bool waited = false;
+    while (!config_canceled(config)) {
+        pthread_mutex_lock(&rtc->mutex);
+        bool failed = rtc->failed || rtc->closed;
+        int64_t until = 0;
+        double threshold = rtc->baseline_ms + QUEUE_HEADROOM_MS;
+        if (rtc->latest_ms >= threshold &&
+            (sent - rtc->through) * PACKET_LOSS_INTERVAL_MS >= threshold)
+            until = rtc->last_advance_ms + FEEDBACK_LIFETIME_MS;
+        rtc->waiting = !failed && until > timing_monotonic_ms();
+        bool ready = !rtc->waiting;
+        pthread_mutex_unlock(&rtc->mutex);
+        if (failed || ready) return !failed;
+        if (!waited) rtc->window_waits++;
+        waited = true;
+        int64_t deadline = probe_time_ms(&config->deadline);
+        timing_event_wait(rtc->wake, until < deadline ? until : deadline);
+    }
+    return false;
+}
+
+#define PROBE_HIGH_WATER (48 * NETSPEED_PACKET_FRAME_SIZE)
+#define PROBE_BUFFER_LIMIT (64 * NETSPEED_PACKET_FRAME_SIZE)
+
+/* Arm the wake before rechecking the queue. Never call libdatachannel
+ * under the callback mutex. A low-water event can arrive without an ACK. */
+static int wait_send_buffer(const packet_loss_config_t *config, rtc_state_t *rtc)
+{
+    int amount = rtcGetBufferedAmount(rtc->dc);
+    if (amount < PROBE_HIGH_WATER || amount >= PROBE_BUFFER_LIMIT) return amount;
+    rtc->buffer_waits++;
+    int64_t end = packet_deadline(config, PACKET_LOSS_DRAIN_MS);
+    pthread_mutex_lock(&rtc->mutex);
+    rtc->waiting = true;
+    pthread_mutex_unlock(&rtc->mutex);
+    for (;;) {
+        amount = rtcGetBufferedAmount(rtc->dc);
+        pthread_mutex_lock(&rtc->mutex);
+        bool failed = rtc->failed || rtc->closed;
+        pthread_mutex_unlock(&rtc->mutex);
+        if (failed || config_canceled(config)) {
+            amount = -1;
+            break;
+        }
+        if (amount < PROBE_HIGH_WATER || amount >= PROBE_BUFFER_LIMIT ||
+            timing_monotonic_ms() >= end) break;
+        timing_event_wait(rtc->wake, end);
+    }
+    pthread_mutex_lock(&rtc->mutex);
+    rtc->waiting = false;
+    pthread_mutex_unlock(&rtc->mutex);
+    return amount;
+}
+
+static void record_pacing(packet_loss_result_t *result, const rtc_state_t *rtc)
+{
+    result->window_waits = rtc->window_waits;
+    result->buffer_waits = rtc->buffer_waits;
+    for (int i = 1; i < result->sent; ++i) {
+        int64_t gap = probe_time_ms(&rtc->sent_monotonic[i]) -
+                      probe_time_ms(&rtc->sent_monotonic[i - 1]);
+        result->send_duration_ms += gap;
+        if (gap > result->max_send_gap_ms) result->max_send_gap_ms = gap;
+    }
+}
+
 /* The pipe coalesces notifications. Only a new ACK or a drained send
  * buffer extends the quiet interval, never past the absolute deadline. */
 static const char *wait_replies(const packet_loss_config_t *config, rtc_state_t *rtc,
@@ -391,6 +488,7 @@ static const char *wait_replies(const packet_loss_config_t *config, rtc_state_t 
     unsigned int progress = 0;
     while (!config_canceled(config)) {
         pthread_mutex_lock(&rtc->mutex);
+        rtc->waiting = true;
         bool complete = rtc->ack_count == submitted;
         bool failed = rtc->failed || rtc->closed;
         unsigned int current = rtc->progress;
@@ -736,15 +834,12 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
     }
 
     can_fallback = false;
+    rtcSetBufferedAmountLowThreshold(rtc.dc, PROBE_HIGH_WATER - 1);
     for (int index = 0; index < count; index++) {
-        if (index) timing_sleep_ms(PACKET_LOSS_INTERVAL_MS);
-        pthread_mutex_lock(&rtc.mutex);
-        bool failed = rtc.failed || rtc.closed;
-        pthread_mutex_unlock(&rtc.mutex);
-        if (failed || config_canceled(config)) break;
-        buffered = rtcGetBufferedAmount(rtc.dc);
+        if (!wait_probe_slot(config, &rtc, actual_sent)) break;
+        buffered = wait_send_buffer(config, &rtc);
         if (buffered < 0) break;
-        if (buffered >= 64 * NETSPEED_PACKET_FRAME_SIZE) {
+        if (buffered >= PROBE_HIGH_WATER) {
             completion = "backlog";
             break;
         }
@@ -769,6 +864,7 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
         actual_sent++;
         if (config->progress) config->progress("packet-loss", actual_sent, count, 0);
     }
+    rtcSetBufferedAmountLowThreshold(rtc.dc, 0);
     if (actual_sent == count) {
         completion = wait_replies(config, &rtc, actual_sent, tcp);
         buffered = rtcGetBufferedAmount(rtc.dc);
@@ -809,6 +905,7 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
     result->frame_size_bytes = NETSPEED_PACKET_FRAME_SIZE;
     snprintf(result->path, sizeof(result->path), "%s", path);
     result->sent = actual_sent;
+    record_pacing(result, &rtc);
     result->received = ack_count;
     result->loss_percent = loss_percent(actual_sent, ack_count);
     result->transaction_loss_percent = result->loss_percent;
@@ -863,6 +960,7 @@ unavailable_cleanup:
         if (tcp) snprintf(result->connectivity, sizeof(result->connectivity), "unverified");
         snprintf(result->path, sizeof(result->path), "%s", path);
         result->forward_sent = result->sent = actual_sent;
+        record_pacing(result, &rtc);
         pthread_mutex_lock(&rtc.mutex);
         result->acknowledgements_received = result->received = rtc.ack_count;
         pthread_mutex_unlock(&rtc.mutex);

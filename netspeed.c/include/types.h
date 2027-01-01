@@ -136,6 +136,10 @@ typedef struct {
     int send_failures;
     int buffered_bytes;
     int ack_buffered_bytes;
+    int64_t send_duration_ms;
+    int64_t max_send_gap_ms;
+    int window_waits;
+    int buffer_waits;
     char completion[24];
     char connectivity[16];
     rtt_stats_t rtt_stats_ms;

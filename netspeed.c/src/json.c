@@ -882,7 +882,16 @@ static void write_packet_loss(json_writer_t *w, const results_t *results)
     json_kv_int(w, "sendFailures", packet->send_failures);
     json_kv_int(w, "bufferedBytes", packet->buffered_bytes);
     json_kv_int(w, "ackBufferedBytes", packet->ack_buffered_bytes);
-    if (packet->completion[0]) json_kv_string(w, "completion", packet->completion);
+    if (packet->completion[0]) {
+        json_kv_string(w, "completion", packet->completion);
+        json_key(w, "pacing");
+        json_start_object(w);
+        json_kv_int(w, "sendDurationMs", packet->send_duration_ms);
+        json_kv_int(w, "maxSendGapMs", packet->max_send_gap_ms);
+        json_kv_int(w, "windowWaits", packet->window_waits);
+        json_kv_int(w, "bufferWaits", packet->buffer_waits);
+        json_end_object(w);
+    }
     if (packet->connectivity[0]) json_kv_string(w, "connectivity", packet->connectivity);
     if (packet->path[0]) json_kv_string(w, "deliveryTransport",
                                        strcmp(packet->path, "turn-tcp") == 0 ? "tcp" : "udp");

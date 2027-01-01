@@ -81,7 +81,7 @@ A complete C build uses libdatachannel's C API for the exact v2 packet test. It:
    `/api/packet-test/cancel` and checks the selected pair before probes and
    again before reporting;
 4. submits 1,000 exact 1,200-byte `NSPL` frames over UDP or eight for
-   TURN/TCP connectivity, spaced 10 ms apart, and finishes on replies
+   TURN/TCP connectivity, targeting 10 ms spacing, and finishes on replies
    or the bounded [drain interval](MEASUREMENT_PROTOCOL_V2.md#61-transport-and-semantics);
 5. validates every acknowledgement's magic, version, type, sequence, declared
    length, and deterministic padding;

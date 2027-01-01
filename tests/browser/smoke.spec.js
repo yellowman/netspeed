@@ -563,6 +563,11 @@ for (const blockDirect of [false, true]) {
         await expect(page.locator('#progressStatus')).toHaveText('Test complete', { timeout: 75000 });
         const result = JSON.parse(await page.locator('#rawEvidence').textContent());
         expect(result.stageOutcomes['packet-loss']).toMatchObject({ outcome: 'succeeded' });
+        const { sendDurationMs, maxSendGapMs, windowWaits, bufferWaits } = result.packetLoss.pacing;
+        expect(maxSendGapMs).toBeGreaterThan(0);
+        expect(sendDurationMs).toBeGreaterThanOrEqual(maxSendGapMs);
+        expect(bufferWaits).toBe(0);
+        expect(windowWaits).toBe(0); // 30 probes cannot build up 320 ms of lead.
         // Some CI network namespaces expose no host candidates to Chromium.
         // A usable host offer must always win and never request credentials.
         const relay = blockDirect || result.packetLoss.ice.direct.candidates === 0;

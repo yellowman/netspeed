@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/yellowman/netspeed/cmd/netspeed/client"
 )
 
 const maxTransferBytes int64 = 16 << 20
@@ -145,6 +147,28 @@ func TestDirectPacketLoss(t *testing.T) {
 	binaries := buildBinaries(t, root)
 	daemon := startDaemon(t, root, binaries.daemon, false)
 	testGoPacketPath(t, binaries.client, daemon, daemon.baseURL, "direct-udp")
+	t.Run("cancel after submission preserves local evidence", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		defer cancel()
+		c := client.New(client.Config{
+			ServerURL: daemon.baseURL, Quick: true, DownloadOnly: true,
+			OnProgress: func(stage string, current, total int, value float64) {
+				if stage == "packet-loss" && current == 5 {
+					cancel()
+				}
+			},
+		})
+		result, err := c.Run(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := result.PacketLoss
+		if p == nil || !p.Unavailable || p.Completion != "interrupted" || p.Path != "direct-udp" ||
+			p.Sent != 5 || p.Submitted != 5 || p.ForwardSent != 5 || p.Received > 5 ||
+			p.FrameSizeBytes != 1200 || p.Pacing == nil || p.Pacing.SendDurationMs == 0 {
+			t.Fatalf("lost evidence on cancel: %+v", p)
+		}
+	})
 }
 
 func TestEmbeddedTURNPacketLoss(t *testing.T) {
@@ -156,6 +180,22 @@ func TestEmbeddedTURNPacketLoss(t *testing.T) {
 	daemon := startDaemon(t, root, binaries.daemon, true)
 
 	testGoPacketPath(t, binaries.client, daemon, withoutDirectCandidates(t, daemon.baseURL), "turn-udp")
+}
+
+type probePacing struct {
+	SendDurationMs int `json:"sendDurationMs"`
+	MaxSendGapMs   int `json:"maxSendGapMs"`
+	WindowWaits    int `json:"windowWaits"`
+	BufferWaits    int `json:"bufferWaits"`
+}
+
+func (p probePacing) check(t *testing.T, sent, received int) {
+	t.Helper()
+	if sent != 1000 || p.MaxSendGapMs <= 0 || p.MaxSendGapMs > p.SendDurationMs ||
+		p.WindowWaits < 0 || p.WindowWaits >= sent || p.BufferWaits < 0 || p.BufferWaits >= sent {
+		t.Fatalf("inconsistent pacing for %d submissions: %+v", sent, p)
+	}
+	t.Logf("received %d/%d, pacing %+v", received, sent, p)
 }
 
 func testGoPacketPath(t *testing.T, client string, daemon *daemonProcess, base, path string) {
@@ -180,14 +220,15 @@ func testGoPacketPath(t *testing.T, client string, daemon *daemonProcess, base, 
 	}
 	var result struct {
 		PacketLoss *struct {
-			Path                 string `json:"path"`
-			FallbackReason       string `json:"fallbackReason"`
-			Sent                 int    `json:"sent"`
-			Received             int    `json:"received"`
-			ForwardReceived      int    `json:"forwardReceived"`
-			AcknowledgementsSent int    `json:"acknowledgementsSent"`
-			FrameSizeBytes       int    `json:"frameSizeBytes"`
-			Unavailable          bool   `json:"unavailable"`
+			Pacing               probePacing `json:"pacing"`
+			Path                 string      `json:"path"`
+			FallbackReason       string      `json:"fallbackReason"`
+			Sent                 int         `json:"sent"`
+			Received             int         `json:"received"`
+			ForwardReceived      int         `json:"forwardReceived"`
+			AcknowledgementsSent int         `json:"acknowledgementsSent"`
+			FrameSizeBytes       int         `json:"frameSizeBytes"`
+			Unavailable          bool        `json:"unavailable"`
 		} `json:"packetLoss"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
@@ -197,6 +238,7 @@ func testGoPacketPath(t *testing.T, client string, daemon *daemonProcess, base, 
 		t.Fatalf("packet-loss result is unavailable: %s", output)
 	}
 	loss := result.PacketLoss
+	loss.Pacing.check(t, loss.Sent, loss.Received)
 	if loss.Path != path || (loss.FallbackReason != "") != (path == "turn-udp") {
 		t.Fatalf("wanted %s, got %+v", path, loss)
 	}
@@ -246,18 +288,19 @@ func TestCClientEmbeddedTURNPacketLoss(t *testing.T) {
 			PacketLossFrameVersion     int `json:"packetLossFrameVersion"`
 		} `json:"meta"`
 		PacketLoss *struct {
-			Path                              string   `json:"path"`
-			FallbackReason                    string   `json:"fallbackReason"`
-			Sent                              int      `json:"sent"`
-			Received                          int      `json:"received"`
-			ForwardSent                       int      `json:"forwardSent"`
-			ForwardReceived                   int      `json:"forwardReceived"`
-			ForwardLossPercent                *float64 `json:"forwardLossPercent"`
-			AcknowledgementsSent              int      `json:"acknowledgementsSent"`
-			AcknowledgementsReceived          int      `json:"acknowledgementsReceived"`
-			ReverseAcknowledgementLossPercent *float64 `json:"reverseAcknowledgementLossPercent"`
-			FrameSizeBytes                    int      `json:"frameSizeBytes"`
-			Unavailable                       bool     `json:"unavailable"`
+			Pacing                            probePacing `json:"pacing"`
+			Path                              string      `json:"path"`
+			FallbackReason                    string      `json:"fallbackReason"`
+			Sent                              int         `json:"sent"`
+			Received                          int         `json:"received"`
+			ForwardSent                       int         `json:"forwardSent"`
+			ForwardReceived                   int         `json:"forwardReceived"`
+			ForwardLossPercent                *float64    `json:"forwardLossPercent"`
+			AcknowledgementsSent              int         `json:"acknowledgementsSent"`
+			AcknowledgementsReceived          int         `json:"acknowledgementsReceived"`
+			ReverseAcknowledgementLossPercent *float64    `json:"reverseAcknowledgementLossPercent"`
+			FrameSizeBytes                    int         `json:"frameSizeBytes"`
+			Unavailable                       bool        `json:"unavailable"`
 		} `json:"packetLoss"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
@@ -270,6 +313,7 @@ func TestCClientEmbeddedTURNPacketLoss(t *testing.T) {
 	if packet == nil || packet.Unavailable {
 		t.Fatalf("C packet-loss result is unavailable: %s", output)
 	}
+	packet.Pacing.check(t, packet.Sent, packet.Received)
 	if packet.Path != "turn-udp" || packet.FallbackReason == "" {
 		t.Fatalf("expected C relay fallback, got %+v", packet)
 	}

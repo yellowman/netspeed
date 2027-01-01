@@ -2671,6 +2671,102 @@ const SpeedTest = (function() {
         }
     }
 
+    // Schedule against monotonic deadlines. A delayed timer must not add
+    // its lateness to every remaining slot. ACK events can run a due slot
+    // before the timer, with a single timer as the independent wake-up.
+    function sendPacketTrain(dc, state, count, submit, signal) {
+        const interval = CONFIG.packetLossInterval;
+        const queueHeadroom = 320;
+        const feedbackLifetime = 1000;
+        const maxBatch = 4;
+        const highWater = 48 * PACKET_FRAME_SIZE;
+        const bufferLimit = 64 * PACKET_FRAME_SIZE;
+        return new Promise((resolve, reject) => {
+            let timer, timerAt = Infinity;
+            let next = performance.now();
+            let sent = 0, waiting = false, drainBy = null;
+            function finish(error) {
+                clearTimeout(timer);
+                state.notify = dc.onbufferedamountlow = dc.onclose = dc.onerror = null;
+                dc.bufferedAmountLowThreshold = 0;
+                signal?.removeEventListener('abort', abort);
+                if (error) reject(error);
+                else resolve();
+            }
+            function abort() { finish(new DOMException('Aborted', 'AbortError')); }
+            function schedule(due, now) {
+                if (timerAt <= due) return;
+                clearTimeout(timer);
+                timerAt = due;
+                timer = setTimeout(() => {
+                    timerAt = Infinity;
+                    pump();
+                }, Math.max(0, Math.ceil(due - now)));
+            }
+            function pump() {
+                try {
+                    for (let batch = 0; sent < count; batch++) {
+                        if (signal?.aborted) return abort();
+                        if (dc.readyState !== 'open') throw new Error('Packet channel closed during measurement');
+                        const now = performance.now();
+                        if (now < next) return schedule(next, now);
+                        // The local queue can fill before the first echo.
+                        // Pause on the transport signal independently of RTT.
+                        if (dc.bufferedAmount >= highWater) {
+                            if (dc.bufferedAmount >= bufferLimit || (drainBy !== null && now >= drainBy)) {
+                                state.backlog = true;
+                                throw new Error('Packet sender backlog did not drain');
+                            }
+                            if (drainBy === null) {
+                                drainBy = now + CONFIG.packetLossExtraWait;
+                                state.pacing.bufferWaits++;
+                            }
+                            return schedule(drainBy, now);
+                        }
+                        if (drainBy !== null) {
+                            drainBy = null;
+                            next = now;
+                        }
+                        // Require increased RTT and excess lead together.
+                        // Loss or a high steady RTT alone cannot stall sends.
+                        const threshold = state.baseline + queueHeadroom;
+                        if (state.latest >= threshold && (sent - state.through) * interval >= threshold) {
+                            const due = state.advanced + feedbackLifetime;
+                            if (now < due) {
+                                if (!waiting) state.pacing.windowWaits++;
+                                waiting = true;
+                                return schedule(due, now);
+                            }
+                        }
+                        if (waiting) next = now;
+                        waiting = false;
+                        // Discard excess catch-up debt after a long pause.
+                        if (batch === maxBatch) {
+                            next = now + interval;
+                            return schedule(next, now);
+                        }
+                        if (sent) {
+                            const gap = Math.round(now - state.sendTimes.get(sent - 1));
+                            state.pacing.maxSendGapMs = Math.max(state.pacing.maxSendGapMs, gap);
+                            state.pacing.sendDurationMs = Math.round(now - state.sendTimes.get(0));
+                        }
+                        submit(sent, now);
+                        sent++;
+                        next += interval;
+                    }
+                    finish();
+                } catch (error) {
+                    finish(error);
+                }
+            }
+            dc.bufferedAmountLowThreshold = highWater - 1;
+            state.notify = dc.onbufferedamountlow = pump;
+            dc.onclose = dc.onerror = () => finish(new Error('Packet channel closed during measurement'));
+            signal?.addEventListener('abort', abort, { once: true });
+            pump();
+        });
+    }
+
     // A data channel send only submits to SCTP. Finish on the last
     // unique echo, or wait for quiet after progress with an absolute cap.
     function waitForPacketReplies(dc, state, tcp, signal) {
@@ -2712,7 +2808,12 @@ const SpeedTest = (function() {
         let actualSent = 0;
         let acknowledgementCount = 0;
         const acknowledgements = new Map();
-        const state = { complete: () => acknowledgements.size === actualSent };
+        const pacing = { windowWaits: 0, bufferWaits: 0, sendDurationMs: 0, maxSendGapMs: 0 };
+        const sendTimes = new Map();
+        const state = {
+            sendTimes, pacing, through: 0, advanced: 0, baseline: Infinity, latest: 0,
+            complete: () => acknowledgements.size === actualSent
+        };
         let sendFailures = 0;
         let completion = 'interrupted';
         results.lossPattern = null;
@@ -2733,7 +2834,6 @@ const SpeedTest = (function() {
             path = await openPacketPath(ice, abortController?.signal);
             ({ pc, dc, testId } = path);
 
-            const sendTimes = new Map();
             const tcp = path.name === 'turn-tcp';
             const count = tcp ? 8 : CONFIG.packetLossPackets;
             const rttSamples = [];
@@ -2743,23 +2843,20 @@ const SpeedTest = (function() {
                     if (!frame.acknowledgement || !sendTimes.has(frame.sequence) || acknowledgements.has(frame.sequence)) return;
                     acknowledgements.set(frame.sequence, frame);
                     const rtt = performance.now() - sendTimes.get(frame.sequence);
-                    state.notify?.();
                     if (Number.isFinite(rtt) && rtt > 0 && rtt < 30000) rttSamples.push(rtt);
+                    if (frame.sequence >= state.through) {
+                        state.through = frame.sequence + 1;
+                        state.advanced = performance.now();
+                        state.baseline = Math.min(state.baseline, rtt);
+                        state.latest = rtt;
+                    }
+                    state.notify?.();
                 } catch (err) {
                     console.warn('Ignoring invalid packet-loss acknowledgement:', err.message);
                 }
             };
 
-            for (let attempt = 0; attempt < count; attempt++) {
-                if (attempt) await sleep(CONFIG.packetLossInterval);
-                if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-                if (dc.readyState !== 'open') throw new Error('Packet channel closed during measurement');
-                if (dc.bufferedAmount >= 64 * PACKET_FRAME_SIZE) {
-                    completion = 'backlog';
-                    throw new Error('Packet sender backlog exceeded 64 frames');
-                }
-                const sequence = actualSent;
-                const sentAt = performance.now();
+            await sendPacketTrain(dc, state, count, (sequence, sentAt) => {
                 try {
                     dc.send(encodePacketFrame(sequence, Date.now(), false, 0));
                 } catch (error) {
@@ -2770,7 +2867,7 @@ const SpeedTest = (function() {
                 sendTimes.set(sequence, sentAt);
                 actualSent++;
                 callbacks.onPacketLossProgress?.(actualSent, count, acknowledgements.size);
-            }
+            }, abortController?.signal);
             if (!actualSent) throw new Error('No exact-size packet probes were submitted');
             completion = await waitForPacketReplies(dc, state, tcp, abortController?.signal);
             if (completion === 'interrupted') throw new Error('Packet channel closed while awaiting replies');
@@ -2841,6 +2938,7 @@ const SpeedTest = (function() {
                 deliveryTransport: reliable ? 'tcp' : 'udp',
                 fallbackReason: ice.direct.reason,
                 submitted: actualSent,
+                pacing,
                 sendFailures,
                 bufferedBytes,
                 ackBufferedBytes: report.ackBufferedBytes ?? 0,
@@ -2884,6 +2982,7 @@ const SpeedTest = (function() {
             return result;
         } catch (err) {
             if (err?.name === 'AbortError') throw err;
+            if (state.backlog) completion = 'backlog';
             console.error('Packet loss test failed:', err);
             const result = unavailablePacketResult(
                 err?.message || 'WebRTC packet test failed',
@@ -2891,7 +2990,7 @@ const SpeedTest = (function() {
                 acknowledgements.size,
                 testId
             );
-            Object.assign(result, { submitted: actualSent, sendFailures, completion, bufferedBytes: dc?.bufferedAmount ?? 0 });
+            Object.assign(result, { submitted: actualSent, pacing, sendFailures, completion, bufferedBytes: dc?.bufferedAmount ?? 0 });
             if (ice) result.ice = ice;
             if (path) {
                 result.path = path.name;
@@ -3875,6 +3974,7 @@ const SpeedTest = (function() {
             encodePacketFrame,
             decodePacketFrame,
             validatePacketReport,
+            sendPacketTrain,
             runPacketLossTest,
             gatherRelayOffer,
             gatherPacketRelay,

@@ -10,10 +10,33 @@ import (
 	pion "github.com/pion/webrtc/v4"
 )
 
+// Network keeps ordinary UDP sockets but reserves receive queue space
+// for bursts of SCTP fragments and control packets. The OS may clamp
+// the request or reject it. Either way the socket remains usable.
+type Network struct{ stdnet.Net }
+
+const receiveBuffer = 1 << 20
+
+func (n *Network) ListenUDP(network string, addr *net.UDPAddr) (transport.UDPConn, error) {
+	conn, err := n.Net.ListenUDP(network, addr)
+	if err == nil {
+		_ = conn.SetReadBuffer(receiveBuffer)
+	}
+	return conn, err
+}
+
+func (n *Network) ListenPacket(network, address string) (net.PacketConn, error) {
+	conn, err := n.Net.ListenPacket(network, address)
+	if udp, ok := conn.(*net.UDPConn); ok {
+		_ = udp.SetReadBuffer(receiveBuffer)
+	}
+	return conn, err
+}
+
 // Use standard sockets with just the already bound address. No interface
 // enumeration is needed, even on systems that deny routing socket access.
 type boundNetwork struct {
-	stdnet.Net
+	Network
 	ip net.IP
 }
 

@@ -61,6 +61,7 @@ int main(int argc, char **argv)
             result.send_failures != (getenv("TEST_SEND_FAIL") != NULL) ||
             (result.buffered_bytes > 0) != (getenv("TEST_BACKLOG") != NULL)) return 1;
     }
+    if (getenv("TEST_DRAIN") && result.buffer_waits != 1) return 1;
     if (strcmp(expected, "server rejected packet report") == 0 &&
         (result.sent != PACKET_LOSS_COUNT || result.received != result.sent)) return 1;
     if (!strstr(result.reason, expected)) {

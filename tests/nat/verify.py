@@ -149,8 +149,10 @@ def check(root, name, start, end, loopback):
     lan, _, before = link(root/"lan.pcap", start[0], end[0], CLIENT)
     wan, calls, after = link(root/"wan.pcap", start[1], end[1], NAT)
     if mode == "direct":
-        if calls != ["offer", "report"] or before["turn-udp"] or before["turn-tcp"]:
+        if before["turn-udp"] or before["turn-tcp"]:
             raise ValueError(f"{name} contacted the relay: {calls} {before}")
+        if calls != ["offer", "report"]:
+            raise ValueError(f"{name} unexpected direct setup sequence: {calls}")
     else:
         if not before["direct-udp"] or after["direct-udp"]:
             raise ValueError(f"{name} did not block direct ICE at the router")
@@ -194,14 +196,16 @@ def check_result(row):
     if p.get("unavailable") and mode != "tcp":
         if any(score is not None for score in scores):
             raise ValueError(f"{name}: incomplete measurement with loss scores")
-        raise ValueError(f"{name}: incomplete UDP measurement ({p.get('completion')}, "
+        cause = p.get("completion") or p.get("reason") or "no result"
+        raise ValueError(f"{name}: incomplete UDP measurement ({cause}, "
                          f"{received}/{submitted} replies)")
-    if (p.get("path") != route or p["deliveryTransport"] != route.split("-")[1]
-            or p["frameSizeBytes"] != 1200 or p["sendFailures"] or p["ackSendFailures"]
+    if p.get("path") != route or p["deliveryTransport"] != route.split("-")[1]:
+        raise ValueError(f"{name}: expected {route}, got {p.get('path')} over {p['deliveryTransport']}")
+    if (p["frameSizeBytes"] != 1200 or p["sendFailures"] or p["ackSendFailures"]
             or p["invalidFrames"] or p["submitted"] != submitted or p["forwardSent"] != submitted
             or p["acknowledgementsReceived"] != received
             or not 0 <= received <= acks == forward <= submitted):
-        raise ValueError(f"{name}: inconsistent path or counters")
+        raise ValueError(f"{name}: inconsistent frame or counters")
     if (p["completion"] == "acknowledged") != (submitted == received):
         raise ValueError(f"{name}: completion disagrees with receipts")
     if mode == "tcp":

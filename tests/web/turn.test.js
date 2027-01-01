@@ -120,7 +120,110 @@ async function directPacketTest() {
     }
 }
 
+// Deliver timers manually. No sleeps, scheduling tolerances or network mocks.
+async function probePacing() {
+    const { sendPacketTrain } = require('../../web/js/speedtest.js').__test;
+    const saved = { performance, setTimeout, clearTimeout };
+    const dc = { readyState: 'open' };
+    let now = 0, timer;
+    const create = () => ({
+        through: 0, advanced: 0, baseline: Infinity, latest: 0, sendTimes: new Map(),
+        pacing: { windowWaits: 0, bufferWaits: 0, maxSendGapMs: 0, sendDurationMs: 0 }
+    });
+    function tick(time) {
+        now = time;
+        const current = timer;
+        timer = undefined;
+        current.fn();
+    }
+    try {
+        global.performance = { now: () => now };
+        global.setTimeout = (fn, delay) => {
+            assert.equal(timer, undefined);
+            return (timer = { fn, at: now + delay });
+        };
+        global.clearTimeout = id => { if (timer === id) timer = undefined; };
+        const state = create();
+        const train = sendPacketTrain(dc, state, 38, (i, t) => state.sendTimes.set(i, t));
+        assert.equal(state.sendTimes.size, 1);
+        // ACK wakes a due send even though the timer callback is delayed.
+        now = 12;
+        state.notify();
+        assert.equal(state.sendTimes.size, 2);
+        tick(14);
+        assert.equal(timer.at, 20);
+        tick(200);
+        assert.equal(state.sendTimes.size, 6, 'cap catch-up after a long stall');
+        Object.assign(state, { through: 2, latest: 500, baseline: 20, advanced: now });
+        while (state.sendTimes.size < 36) tick(timer.at);
+        tick(timer.at);
+        assert.equal(state.sendTimes.size, 36);
+        assert.equal(state.pacing.windowWaits, 1);
+        // An echo beyond a missing sequence unblocks the window.
+        state.through = 36;
+        state.advanced = now;
+        state.notify();
+        assert.equal(state.sendTimes.size, 37);
+        tick(timer.at);
+        await train;
+        assert.equal(timer, undefined);
+        assert.equal(state.pacing.maxSendGapMs, 188);
+
+        // With no replies or a high steady RTT there is no evidence of
+        // queue growth. Preserve the full send rate even with a large lead.
+        for (const baseline of [Infinity, 800]) {
+            const steady = create();
+            if (isFinite(baseline)) Object.assign(steady, { baseline, latest: baseline, through: 1 });
+            const start = now;
+            const run = sendPacketTrain(dc, steady, 100, (i, t) => steady.sendTimes.set(i, t));
+            for (let i = 1; i < 100; i++) tick(timer.at);
+            await run;
+            assert.equal(now - start, 990);
+            assert.equal(steady.pacing.windowWaits, 0);
+            assert.equal(steady.sendTimes.size, 100);
+            assert.equal(timer, undefined);
+        }
+
+        const buffered = create();
+        dc.bufferedAmount = 48 * 1200;
+        const draining = sendPacketTrain(dc, buffered, 2, (i, t) => buffered.sendTimes.set(i, t));
+        assert.equal(buffered.sendTimes.size, 0);
+        assert.equal(buffered.pacing.bufferWaits, 1);
+        assert.equal(dc.bufferedAmountLowThreshold, 48 * 1200 - 1);
+        now += 250;
+        dc.bufferedAmount = 47 * 1200;
+        dc.onbufferedamountlow();
+        assert.equal(buffered.sendTimes.size, 1);
+        assert.equal(timer.at, now + 10);
+        tick(timer.at);
+        await draining;
+        assert.equal(dc.bufferedAmountLowThreshold, 0);
+        assert.equal(dc.onbufferedamountlow, null);
+        const stuck = create();
+        dc.bufferedAmount = 48 * 1200;
+        const blocked = sendPacketTrain(dc, stuck, 2, () => assert.fail('submitted into a full queue'));
+        tick(timer.at);
+        await assert.rejects(blocked, /backlog/);
+        assert(stuck.backlog);
+        dc.bufferedAmount = 0;
+
+        const stale = create();
+        Object.assign(stale, { baseline: 20, latest: 500, through: 1, advanced: now });
+        const run = sendPacketTrain(dc, stale, 36, (i, t) => stale.sendTimes.set(i, t));
+        for (let i = 1; i <= 35; i++) tick(timer.at);
+        assert.equal(stale.sendTimes.size, 35);
+        assert.equal(timer.at, stale.advanced + 1000);
+        tick(timer.at);
+        await run;
+        assert.equal(stale.sendTimes.size, 36);
+        assert.equal(timer, undefined);
+    } finally {
+        Object.assign(global, saved);
+    }
+}
+
 async function test() {
+    await probePacing();
     await directPacketTest();
     // Chromium may have a relay in its SDP but stay in gathering until
     // connectivity checks have started. Waiting for complete deadlocks here.

@@ -13,7 +13,10 @@ The NetSpeed packet stage starts with direct UDP. If setup fails it can
 obtain credentials and use TURN/UDP. With a libnice backend, TURN/TCP can
 check connectivity with eight probes and leaves all loss percentages null. The pinned libjuice
 backend only supports UDP. See `packetLoss.path` and `fallbackReason` in
-JSON. Cloudflare loopback remains relay-only.
+JSON. The client targets 10 ms between submissions, including time spent
+in the send call. `packetLoss.pacing` shows the actual duration, largest
+gap and how often reply feedback or the local send buffer caused a pause.
+Cloudflare loopback remains relay-only.
 
 On machines with fewer than four online CPUs, the NetSpeed client requests
 four libdatachannel workers when built against 0.24 or newer. Two DTLS

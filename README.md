@@ -428,7 +428,13 @@ build without it or `--no-packet-loss` to skip the stage on either CLI.
    TCP-capable libdatachannel backend such as libnice for this step. The
    pinned libjuice build supports direct UDP and TURN over UDP.
 
-UDP tests submit 1,000 messages at 10 ms intervals. All paths finish on
+UDP tests target 1,000 messages at 10 ms intervals. A high steady RTT
+or missing replies alone do not slow the schedule. The client can pause
+when both reply delay and the number of outstanding probes grow,
+or when the local send buffer fills.
+See `packetLoss.pacing` for the actual send duration, largest gap and
+number of pauses. [The protocol](MEASUREMENT_PROTOCOL_V2.md#61-transport-and-semantics)
+defines the thresholds. All paths finish on
 the last unique reply. With replies missing, TCP waits up to 1.5 seconds
 after the last submission. UDP allows three seconds of quiet and a maximum
 of six seconds. Local submission failures, unresolved queues, and a still

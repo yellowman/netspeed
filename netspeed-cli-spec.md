@@ -1221,7 +1221,7 @@ Both command-line clients:
 5. exchange a complete SDP offer/answer through
    `POST /api/packet-test/offer` using `testProfile: loss-exact-v1`;
 6. submit 1,000 UDP probes or eight TURN/TCP connectivity probes, each
-   an exact 1,200-byte `NSPL` version-1 frame, at 10 ms spacing;
+   an exact 1,200-byte `NSPL` version-1 frame, targeting 10 ms spacing;
 7. finish when all replies arrive or apply the bounded wait in
    [section 6.1](MEASUREMENT_PROTOCOL_V2.md#61-transport-and-semantics);
 8. submit transaction counts and RTT statistics to

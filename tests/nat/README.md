@@ -6,7 +6,79 @@ the client behind 192.0.2.1/24. The server on 192.0.2.2/24 had no route
 back to the private subnet. Only established or related traffic could
 cross the router from the server side.
 
-## Results
+## UDP receive queues and sender pacing
+
+One invocation per case, with no retries or replacements. All four
+TURN/UDP cases completed with 1,000 unique probes received by the daemon,
+1,000 ACKs submitted and 1,000 unique replies at the client. The direct
+phase failed three path or completion checks. The overall verifier
+therefore exits nonzero. All deadlines and loaded-window requirements
+were unchanged.
+
+| Client | Direct UDP | TURN/UDP | TURN/TCP |
+| --- | --- | ---: | --- |
+| Go | Timed out opening, used TURN/UDP | 1,000 / 1,000 | 8 / 8 |
+| C, libjuice | 1,000 / 1,000 | 1,000 / 1,000 | Unsupported |
+| Chromium | Backlog, 487 / 538 | 1,000 / 1,000 | 8 / 8 |
+| C, libnice | Could not verify selected path | 1,000 / 1,000 | 8 / 8 |
+
+The three direct failures are distinct. Go's first encrypted application
+record followed its first ICE check by 2.665 seconds. Teardown began at
+2.945 seconds. Its fallback exchanged 1,000 probes successfully, which
+does not satisfy the direct case. Chromium stayed direct and stopped
+after 538 submissions when the send buffer failed to drain. It left
+loss unavailable. The libnice build canceled the direct attempt and
+both relay negotiations before measurement. CPU steal on the outer
+host frequently exceeded 60% during the direct phase. These timings
+include emulation and scheduling delays.
+
+### TURN/UDP timing
+
+These durations are between the first and last client submission. The
+last two columns count probes delayed by each check. No frame was retried.
+
+| Client | Duration (s) | Largest gap (ms) | Reply feedback | Local send buffer |
+| --- | ---: | ---: | ---: | ---: |
+| Go | 38.696 | 1,066 | 0 | 35 |
+| C, libjuice | 20.531 | 302 | 250 | 0 |
+| Chromium | 43.813 | 888 | 4 | 212 |
+| C, libnice | 26.789 | 440 | 343 | 0 |
+
+Separate native loopback checks using the embedded TURN/UDP server
+received 1,000 of 1,000 replies in Chromium, Go and the libjuice C build.
+All three recorded zero waits of either kind. First-to-last submission
+times were 10.027, 11.216 and 10.769 seconds respectively, against a
+9.990 second target. These checks used the production packet stages
+with direct setup disabled and are excluded from the NAT matrix.
+
+The router dropped 65 direct checks during the TURN/UDP phase and 85
+datagrams when all outbound UDP was blocked. The large encrypted records
+below matched across both router interfaces and the server loopback.
+
+| Client | TURN/UDP up / down | TURN/TCP up / down |
+| --- | ---: | ---: |
+| Go | 1,000 / 1,000 | 8 / 8 |
+| C, libjuice | 1,000 / 1,000 | Unsupported |
+| Chromium | 1,003 / 1,000 | 8 / 8 |
+| C, libnice | 1,000 / 1,000 | 8 / 8 |
+
+The server capture recorded 35,438 packets with zero capture drops.
+Both guests recorded zero UDP receive-buffer errors and the TURN/UDP
+listener logged zero socket drops. Only application counts determine
+loss. For example, 538 large downstream records crossed the router
+during the failed direct browser run, but JavaScript had validated only
+487 replies when it stopped.
+
+### Earlier builds
+
+An additional pass before the final accounting changes returned all
+4,000 TURN/UDP replies. The direct phase exposed a bug when the Go
+client context expired after sending probes. The JSON had lost all
+local counts. The client now keeps them and leaves loss unavailable.
+The C client now copies the local buffer-wait count along with its other
+pacing fields when constructing a result. Each build was tested separately.
+
+## Earlier results at 046009a
 
 One pass per cell with no retries. The browser was Chromium 156.0.8078.79.
 The C builds used libdatachannel 0.24.5 with either the pinned libjuice
@@ -70,6 +142,43 @@ does not decrypt payloads or estimate loss from record counts.
 The captures localize gaps to stages of these runs. They do not establish
 why each missing record failed to reach the next stage.
 
+### Diagnosing UDP queueing
+
+The original runs targeted 10 ms between probes. The earlier successful
+TURN/UDP captures already spanned 19.4 seconds for libjuice, 24.7 for
+libnice and 49.4 for Chromium from first to last large outbound DTLS
+record. The failing captures spanned 33.4, 62.6 and 123.7 seconds
+respectively. Chromium chained a new timer after every send, accumulating
+timer and callback delay until the session expired. Monotonic deadlines
+and wakeups from incoming replies let it use already due slots.
+
+Matching smaller encrypted records as well as large records exposed
+three gaps between the outside router interface and the server loopback.
+The libjuice gap spanned 24 DTLS records and the libnice gaps spanned
+11 and 53. To test the receive queue, a separate experiment sent
+zero-filled datagrams with the same size patterns as the bursts around
+those gaps, with the receiver held until each burst ended.
+
+| Datagrams in burst | Drops with 212,992 bytes | Drops with 425,984 bytes |
+| ---: | ---: | ---: |
+| 117 | 2 | 0 |
+| 110 | 0 | 0 |
+| 162 | 45 | 0 |
+
+Linux recorded 47 receive-buffer errors. The larger size was the effective
+buffer after requesting 1 MiB on each socket. The experiment reproduces
+a source of drops. The original runs lacked kernel drop counters, so we
+cannot assign every lost record to socket overflow.
+
+A separate intermediate build with larger receive queues and reply
+feedback completed both C relay tests. Chromium hit the 64-frame
+send-buffer limit on direct UDP (20 replies to 91 submissions) and
+TURN/UDP (50 of 108). Go hit it on TURN/UDP with 856 replies to 886
+submissions. Both guests recorded zero UDP receive-buffer errors. The
+number of unreturned probes could not predict local buffer occupancy.
+The clients now use the transport's low-water event independently of
+reply feedback. See [the pacing rules](../../MEASUREMENT_PROTOCOL_V2.md#61-transport-and-semantics).
+
 ## Investigating the old libnice result
 
 A separate instrumented build ran the **old** 1,000-probe TURN/TCP
@@ -124,6 +233,13 @@ netspeedd -listen 192.0.2.2:8080 -web-dir /web -log \
   -max-bytes 1048576 -max-client-transfers 2 -client-quota-bytes 0 \
   -max-client-webrtc-sessions 1
 ```
+
+Before starting any client, confirm the HTTP socket is listening and
+tcpdump is capturing on the server. A fixed boot delay once let the
+first metadata request precede the listener. That launch was stopped
+during the C direct test. Record the UDP rows in `/proc/net/snmp` on
+the client and server before testing and after each case. Also record
+the drop count on the UDP 3478 socket in `/proc/net/udp` on the server.
 
 Run the Go client, C client, browser and libnice C build in that order for
 each of the three phases. Use `--provider netspeed --server http://192.0.2.2:8080
