@@ -902,6 +902,8 @@ static void write_packet_loss(json_writer_t *w, const results_t *results)
     json_kv_number(w, "p90", packet->rtt_stats_ms.p90);
     json_end_object(w);
     json_kv_number(w, "jitterMs", packet->jitter_ms);
+    if (packet->path[0]) json_kv_string(w, "path", packet->path);
+    if (packet->fallback_reason[0]) json_kv_string(w, "fallbackReason", packet->fallback_reason);
     if (packet->test_id[0]) json_kv_string(w, "testId", packet->test_id);
     if (packet->unavailable) {
         json_kv_bool(w, "unavailable", true);

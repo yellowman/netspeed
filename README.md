@@ -55,7 +55,7 @@ capabilities
 - The Go CLI and native C CLI support human, quiet, CSV, and JSON output plus
   quick, download-only, upload-only, and packet-test controls.
 - The C client is a supported peer of the Go client. A complete build uses
-  libdatachannel for relay-only packet testing and daemon-counter
+  libdatachannel for direct and relayed packet testing and daemon-counter
   reconciliation.
 - The browser UI negotiates the daemon's HTTP transport contract, supports
   selectable pseudorandom or zero-fill downloads and fixed or streamed framing,
@@ -79,8 +79,8 @@ capabilities
   telemetry, per-window transfer records, upload receipts, discarded latency
   probes, capabilities, selected framing, and verification evidence. Compact
   shared-result links remain explicitly identified as a subset. The latency
-  details show timer exclusions and Packet delivery shows the selected TURN
-  path. Measurement notes flag sample shortfalls, unavailable tests and
+  details show timer exclusions and Packet delivery shows the selected
+  packet path. Measurement notes flag sample shortfalls, unavailable tests and
   incomplete runs. All three presentations use ASCII text.
   Compact share links require a resolved metric set; JSON export remains
   available for incomplete measurements and partial failures.
@@ -409,13 +409,42 @@ A STUN-only server list does not require a shared secret:
 NETSPEEDD_TURN_SERVERS='stun:stun.example.com:3478' ./bin/netspeedd
 ```
 
-The `turnRelayConfigured` field in `/meta` lets clients skip credential discovery when no relay is configured. It does not guarantee that the relay is reachable. Clients still request credentials from older servers that omit the field.
+WebRTC packet delivery runs by default in the browser and both NetSpeed
+CLIs. The C build requires libdatachannel by default. Use `WEBRTC=no` to
+build without it or `--no-packet-loss` to skip the stage on either CLI.
 
-The bundled packet-test clients force TURN relay and report packet loss as
-unavailable for STUN-only configuration; custom direct-ICE clients can use the
-returned STUN list. External TURN URLs require `NETSPEEDD_TURN_SECRET`.
-Credentials are random,
-short-lived, and capped at 600 seconds by default.
+1. **Direct UDP** connects the client to a UDP port selected by the daemon
+   through ICE. A client behind NAT can open the mapping from inside. No
+   relay credentials or allocations are needed. Allow the daemon's UDP
+   ephemeral ports for this path. An HTTP proxy only carries signaling.
+2. **TURN over UDP** is tried if direct setup fails. Only then do clients
+   request short-lived credentials from `/api/turn/credentials`. A false
+   `turnRelayConfigured` in `/meta` skips this fallback. Direct testing still
+   works with `-embedded-turn=false` and no external relay.
+3. **TURN over TCP** can verify delivery if UDP is blocked. TCP can hide
+   loss, so the clients leave loss percentages null. The C client needs a
+   TCP-capable libdatachannel backend such as libnice for this step. The
+   pinned libjuice build supports direct UDP and TURN over UDP.
+
+See the [three-host NAT test and capture analysis](tests/nat/README.md) for path verification.
+
+The JSON field `packetLoss.path` records `direct-udp`, `turn-udp` or
+`turn-tcp`. `fallbackReason` explains a failed direct attempt. Once probes
+start, the client keeps that run's outcome, including loss or an invalid
+report. No path change triggers a fresh measurement. Cloudflare mode
+retains its separate two-peer relay loopback.
+
+**What this measures.** The 1,200-byte messages run after the bulk tests
+on a separate WebRTC flow. Directional delivery counts include the
+endpoints and any relay. They cannot identify loss on a bulk TCP socket.
+The loaded RTT probes measure responsiveness during a verified transfer.
+Flow queuing may favor a sparse probe, and ECMP may select a different
+link. For upload stalls compare the receiver timing and available
+`TCP_INFO` snapshots on the actual upload socket. Server retransmissions
+describe traffic sent by the server, not the client's upload retransmits.
+
+External TURN URLs require `NETSPEEDD_TURN_SECRET`. Credentials expire
+after at most 600 seconds by default.
 
 Embedded TURN starts by default. With a specific IPv4 or IPv6 address in `-listen`
 or `NETSPEEDD_LISTEN_ADDR`, the daemon binds UDP and TCP port 3478 on that address and
@@ -476,13 +505,13 @@ a sequence of idle WebSocket echoes together. The serial mean includes
 browser turnaround. It uses the same probe budget and stays separate from
 the median, jitter, confidence and loaded measurements.
 
-### Browser relay negotiation
+### Browser packet negotiation
 
-The browser sends one offer after ICE gathering completes or one second after
-a relay candidate appears, whichever comes first. It waits up to ten seconds
-for a relay. If none is available, packet loss remains unmeasured and the
-page reports the reason. The separate 15-second data channel deadline starts
-after the server answer is applied.
+The browser gathers host candidates without any ICE servers and allows
+three seconds for the direct data channel to open after applying the answer.
+If necessary it releases that session and gathers a relay candidate with a
+six-second channel deadline after the relay answer. Each offer counts
+toward the offer rate limit.
 
 The packet evidence and JSON export include `packetLoss.ice` when gathering
 starts. It records the offered TURN transports, elapsed time in milliseconds,
@@ -495,13 +524,10 @@ and `-embedded-turn-tcp=false` disable it. The environment equivalents for
 disabling just TCP or the whole relay are `NETSPEEDD_EMBEDDED_TURN_TCP=false`
 and `NETSPEEDD_EMBEDDED_TURN=false`, respectively.
 
-The browser tries UDP first. Only if it cannot obtain a UDP candidate and
-the server advertises a fallback does it gather over TCP. It sends a single
-offer and records both attempts in `packetLoss.ice` and
-`packetLoss.ice.tcpFallback`. The packet panel shows the TURN/TCP
-acknowledgement counts. TCP can recover dropped packets, so loss percentages
-stay null and packet loss remains unmeasured. Go and C keep the UDP server
-list.
+The browser records direct gathering under `packetLoss.ice.direct` and
+records any separate TCP attempt under `packetLoss.ice.tcpFallback`.
+The packet panel shows TURN/TCP acknowledgement counts even though loss
+remains unmeasured.
 
 If ICE completes with zero candidates and no error code, check whether the
 browser permits WebRTC UDP. In Chrome, look for `WebRtcIPHandling` in

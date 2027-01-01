@@ -106,6 +106,7 @@ type Client struct {
 	maxTransferBytes                int64
 	uploadReceiptVersion            int
 	packetLossFrameVersion          int
+	turnRelayConfigured             *bool
 	maxConcurrentTransfersPerClient int
 	measurementTransport            measurementhttp.Selection
 	websocketLatency                *websocketLatencyProbe
@@ -195,6 +196,7 @@ func (c *Client) Run(ctx context.Context) (*Results, error) {
 	}
 	c.uploadReceiptVersion = meta.UploadReceiptVersion
 	c.packetLossFrameVersion = meta.PacketLossFrameVersion
+	c.turnRelayConfigured = meta.TurnRelayConfigured
 	if meta.MeasurementProtocolVersion < protocol.MeasurementProtocolVersion {
 		return nil, fmt.Errorf("server measurement protocol %d is too old; need version %d",
 			meta.MeasurementProtocolVersion, protocol.MeasurementProtocolVersion)
@@ -231,9 +233,7 @@ func (c *Client) Run(ctx context.Context) (*Results, error) {
 	}
 
 	// Run packet loss test
-	if !c.cfg.SkipPacketLoss && meta.TurnRelayConfigured != nil && !*meta.TurnRelayConfigured {
-		results.PacketLoss = &PacketLossResult{Unavailable: true, Reason: "TURN relay is not configured on this server"}
-	} else if !c.cfg.SkipPacketLoss {
+	if !c.cfg.SkipPacketLoss {
 		if c.cfg.liveWindows {
 			c.cfg.OnProgress("packet path", 0, 1, 0)
 		}

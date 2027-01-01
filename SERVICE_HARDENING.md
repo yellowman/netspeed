@@ -240,10 +240,9 @@ The limits are independent of the much larger measurement-transfer ceiling.
 per-client token bucket. The endpoint supports two configurations:
 
 - **STUN-only:** one or more `stun:` or `stuns:` URLs; the response contains the
-  server list and blank username/credential fields. The bundled v2 packet-test
-  clients intentionally force relay transport and therefore report packet loss
-  as unavailable for a STUN-only list; the response remains useful to custom
-  direct-ICE clients.
+  server list and blank username/credential fields. NetSpeed clients can still use
+  direct UDP. They only request relay credentials after failed direct
+  setup and skip that request if metadata rules out a relay.
 - **TURN:** one or more `turn:` or `turns:` URLs plus a shared TURN secret. The
   daemon returns a random-suffixed, time-limited username and an HMAC-SHA1
   credential. Requested lifetime is clamped to 60 seconds through

@@ -14,7 +14,73 @@ function peer(iceGatheringState, type) {
     };
 }
 
+// A lost probe or a rejected report must never buy another measurement.
+async function directPacketTest() {
+    const api = require('../../web/js/speedtest.js');
+    const { setServerCapabilities, setResults, runPacketLossTest } = api.__test;
+    setServerCapabilities(1048576, 1, 2, 1, 2);
+    const previous = { ...api.CONFIG };
+    Object.assign(api.CONFIG, { packetLossPackets: 2, packetLossInterval: 1, packetLossExtraWait: 1 });
+    const originalPeer = global.RTCPeerConnection;
+    const originalFetch = global.fetch;
+    const calls = [];
+    let accept = true;
+    try {
+        global.RTCPeerConnection = function (config) {
+            assert.deepEqual(config, { iceServers: [], iceTransportPolicy: 'all' });
+            return {
+                ...peer('complete', 'host'),
+                createDataChannel() { return { readyState: 'open', send() {}, close() {} }; },
+                async setRemoteDescription() {},
+                async getStats() {
+                    // The selected pair takes precedence over another successful check.
+                    return new Map([
+                        ['other', { type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'unused' }],
+                        ['unused', { id: 'unused', type: 'local-candidate', candidateType: 'relay', protocol: 'udp' }],
+                        ['transport', { type: 'transport', selectedCandidatePairId: 'chosen' }],
+                        ['chosen', { type: 'candidate-pair', localCandidateId: 'local', remoteCandidateId: 'server' }],
+                        ['local', { id: 'local', type: 'local-candidate', candidateType: 'prflx', protocol: 'udp' }],
+                        ['server', { id: 'server', type: 'remote-candidate', candidateType: 'host', protocol: 'udp' }]
+                    ]);
+                },
+                close() {}
+            };
+        };
+        global.fetch = async url => {
+            calls.push(url);
+            if (url.endsWith('/offer')) return Response.json({ type: 'answer', sdp: 'v=0', testId: 'id' });
+            if (url.endsWith('/report')) return Response.json({
+                ok: accept, protocolVersion: 2, frameSizeBytes: 1200,
+                forwardReceived: 0, acknowledgementsSent: 0, duplicateFrames: 0,
+                invalidFrames: 0, ackSendFailures: 0
+            });
+            if (url.endsWith('/cancel')) return new Response(null, { status: 204 });
+            throw new Error('unexpected request');
+        };
+        setResults({ meta: { turnRelayConfigured: false } });
+        const lost = await runPacketLossTest();
+        assert.equal(lost.path, 'direct-udp');
+        assert.equal(lost.forwardLossPercent, 100);
+        assert.equal(lost.sent, 2);
+        assert.deepEqual(calls, ['/api/packet-test/offer', '/api/packet-test/report']);
+        calls.length = 0;
+        accept = false;
+        setResults({ meta: { turnRelayConfigured: true } });
+        const rejected = await runPacketLossTest();
+        assert.equal(rejected.unavailable, true);
+        assert.equal(rejected.path, 'direct-udp');
+        assert.equal(rejected.lossPercent, null);
+        assert.deepEqual(calls, ['/api/packet-test/offer', '/api/packet-test/report', '/api/packet-test/cancel']);
+    } finally {
+        if (originalPeer === undefined) delete global.RTCPeerConnection;
+        else global.RTCPeerConnection = originalPeer;
+        global.fetch = originalFetch;
+        Object.assign(api.CONFIG, previous);
+    }
+}
+
 async function test() {
+    await directPacketTest();
     // Chromium may have a relay in its SDP but stay in gathering until
     // connectivity checks have started. Waiting for complete deadlocks here.
     const stuck = peer('gathering', 'relay');

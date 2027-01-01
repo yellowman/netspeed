@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>NetSpeed NAT fixture</title>
+<pre id="out">Starting packet test</pre>
+<script src="js/http_transport.js"></script>
+<script>window.module = { exports: {} };</script>
+<script src="js/speedtest.js"></script>
+<script>
+// Invoke the same packet stage without spending guest CPU on the bulk UI.
+(async () => {
+    const t = SpeedTest.__test;
+    t.setServerCapabilities(1048576, 1, 2, 1, 2);
+    t.setResults({ meta: await (await fetch('/meta')).json() });
+    const packet = await t.runPacketLossTest();
+    const result = JSON.stringify({ packet, stats: SpeedTest.getResults().dataChannelStats });
+    document.getElementById('out').textContent = result;
+    console.log('NATRESULT' + result);
+})().catch(error => {
+    document.getElementById('out').textContent = String(error);
+    console.error(error);
+});
+</script>

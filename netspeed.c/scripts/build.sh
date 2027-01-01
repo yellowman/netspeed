@@ -3,7 +3,7 @@ set -eu
 
 : "${CC:=cc}" "${CPPFLAGS:=}" "${CFLAGS:=-O2}" "${WARNFLAGS:=-Wall -Wextra -Wpedantic -Werror}"
 : "${CSTD:=-std=c11}" "${LDFLAGS:=}" "${LDLIBS:=}" "${PKG_CONFIG:=pkg-config}"
-: "${TARGET:=netspeed}" "${WEBRTC:=auto}" "${WEBRTC_STATIC:=no}" "${NETSPEED_DEBUG:=no}"
+: "${TARGET:=netspeed}" "${WEBRTC:=yes}" "${WEBRTC_STATIC:=no}" "${NETSPEED_DEBUG:=no}"
 : "${VERSION:=dev}" "${COMMIT:=unknown}" "${SOURCE_DATE:=unknown}" "${NETSPEED_TEST_SOURCE:=}"
 
 case " ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} ${LDLIBS} " in

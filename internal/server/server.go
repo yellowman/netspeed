@@ -56,6 +56,22 @@ type Server struct {
 	dependencyCloser func() error
 }
 
+// The default relay stays on loopback for a wildcard HTTP listener. That
+// must not constrain direct ICE to loopback or make it query its own STUN.
+func packetPeerIP(cfg *config.Config) net.IP {
+	ip := embeddedPeerIP(cfg)
+	if ip != nil && !ip.IsLoopback() {
+		return ip
+	}
+	if ip != nil || len(cfg.TurnServers) == 0 {
+		host, _, _ := net.SplitHostPort(cfg.ListenAddr)
+		if local := net.ParseIP(host); local != nil && !local.IsUnspecified() {
+			return local
+		}
+	}
+	return nil
+}
+
 // The embedded relay and the packet-test peer run on the same host. Use
 // the bound IP directly when that is also the advertised relay address.
 // Wildcards, explicit NAT mappings and external ICE require normal discovery.
@@ -116,8 +132,8 @@ func New(cfg *config.Config) (*Server, error) {
 	webrtcCfg := webrtc.DefaultConfig()
 	webrtcCfg.MaxSessions = cfg.MaxWebRTCSessions
 	webrtcCfg.MaxSessionsPerClient = cfg.MaxWebRTCSessionsPerClient
-	webrtcCfg.LocalIP = embeddedPeerIP(cfg)
-	if webrtcCfg.LocalIP == nil && len(cfg.TurnServers) > 0 {
+	webrtcCfg.LocalIP = packetPeerIP(cfg)
+	if webrtcCfg.LocalIP == nil && embeddedPeerIP(cfg) == nil && len(cfg.TurnServers) > 0 {
 		// Public STUN servers do not need credentials and can be installed on the
 		// server-side peer immediately. TURN credentials remain short-lived and
 		// are issued to clients by /api/turn/credentials.
@@ -268,6 +284,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux, files http.Handler) {
 	mux.Handle("/cdn-cgi/trace", control(s.handleTrace))
 	mux.Handle("/api/turn/credentials", turnCompatibilityMiddleware(control(s.handleTurnCredentials)))
 	mux.Handle("/api/packet-test/offer", control(s.handlePacketTestOffer))
+	mux.Handle("/api/packet-test/cancel", control(s.handlePacketTestCancel))
 	mux.Handle("/api/packet-test/report", control(s.handlePacketTestReport))
 	mux.Handle("/health", control(s.handleHealth))
 	if s.cfg.EnableMetrics {

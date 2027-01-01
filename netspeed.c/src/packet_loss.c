@@ -152,6 +152,7 @@ typedef struct {
     char credential[256];
     int ttl_sec;
     char servers[MAX_ICE_SERVERS][MAX_ICE_SERVER_LEN];
+    char tcp_fallback[MAX_ICE_SERVER_LEN];
     int server_count;
 } turn_credentials_t;
 
@@ -196,6 +197,9 @@ static int parse_turn_credentials(const char *body, turn_credentials_t *credenti
     if (value) snprintf(credentials->username, sizeof(credentials->username), "%s", value);
     value = json_get_string(root, "credential");
     if (value) snprintf(credentials->credential, sizeof(credentials->credential), "%s", value);
+    value = json_get_string(root, "tcpFallback");
+    if (value && strncmp(value, "turn:", 5) == 0 && strstr(value, "?transport=tcp"))
+        snprintf(credentials->tcp_fallback, sizeof(credentials->tcp_fallback), "%s", value);
     credentials->ttl_sec = json_get_int(root, "ttlSec", 0);
     json_value_t *servers = json_get(root, "servers");
     if (servers && servers->type == JSON_ARRAY) {
@@ -411,11 +415,37 @@ static bool offer_has_relay(const char *sdp)
     return false;
 }
 
-static bool selected_relay(int pc)
+static bool udp_candidate(const char *candidate)
+{
+    char protocol[8];
+    return sscanf(candidate, "%*s %*u %7s", protocol) == 1 &&
+           strcasecmp(protocol, "udp") == 0 && strstr(candidate, " typ ");
+}
+
+static bool selected_path(int pc, bool relay)
 {
     char local[2048], remote[2048];
     return rtcGetSelectedCandidatePair(pc, local, sizeof(local), remote, sizeof(remote)) >= 0 &&
-           is_relay_candidate(local);
+           udp_candidate(local) && udp_candidate(remote) && !is_relay_candidate(remote) &&
+           is_relay_candidate(local) == relay;
+}
+
+static void cancel_test(const packet_loss_config_t *config, const char *id)
+{
+    json_writer_t writer;
+    json_writer_init(&writer);
+    json_start_object(&writer);
+    json_kv_string(&writer, "testId", id);
+    json_end_object(&writer);
+    http_session_t session;
+    http_session_init(&session, config->http);
+    http_response_t response = {0};
+    if (session.easy)
+        http_post_json(&session, "/api/packet-test/cancel", json_writer_string(&writer),
+                       CONTROL_BODY_LIMIT, &response);
+    http_response_free(&response);
+    http_session_cleanup(&session);
+    json_writer_free(&writer);
 }
 
 static char *exchange_offer(const packet_loss_config_t *config, const char *sdp,
@@ -536,47 +566,39 @@ static int validate_report(const packet_report_t *report, int sent, int received
     return 0;
 }
 
-int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *result,
-                    char *error, size_t error_len)
+/* Only negotiation failure can select a different path. Once a probe
+ * has been sent, loss belongs to that path, even if the channel fails. */
+static bool packet_attempt(const packet_loss_config_t *config, packet_loss_result_t *result,
+                           const turn_credentials_t *credentials, bool tcp,
+                           char *error, size_t error_len)
 {
-    memset(result, 0, sizeof(*result));
-    result->frame_size_bytes = NETSPEED_PACKET_FRAME_SIZE;
-    if (config->server_frame_version < NETSPEED_PACKET_FRAME_VERSION) {
-        unavailable(result, "server does not support exact-size packet-loss frames v1");
-        return ERR_OK;
-    }
-    if (!config->wake || config->wake->read_fd < 0) {
-        unavailable(result, "missing packet-test notification pipe");
-        return ERR_OK;
-    }
-    turn_credentials_t credentials;
-    int status = fetch_turn_credentials(config, &credentials, error, error_len);
-    if (status != ERR_OK) {
-        unavailable(result, error);
-        return ERR_OK;
-    }
-    if (!has_turn_server(&credentials)) {
-        unavailable(result, "TURN relay is not configured");
-        return ERR_OK;
-    }
-
+    const bool relay = credentials != NULL;
+    const int timeout = relay ? 6000 : 3000;
+    const char *path = !relay ? "direct-udp" : tcp ? "turn-tcp" : "turn-udp";
+    bool can_fallback = true;
+    int actual_sent = 0;
+    char test_id[96] = {0};
+    int status;
     http_session_t escape_session;
-    http_session_init(&escape_session, config->http);
+    if (relay) http_session_init(&escape_session, config->http);
     char *ice_storage[MAX_ICE_SERVERS] = {0};
     const char *ice_servers[MAX_ICE_SERVERS] = {0};
     int ice_count = 0;
-    for (int index = 0; index < credentials.server_count; index++) {
-        char *uri = credential_uri(&escape_session, credentials.servers[index],
-                                   credentials.username, credentials.credential);
+    for (int index = 0; relay && index < credentials->server_count; index++) {
+        const char *uri_text = credentials->servers[index];
+        bool reliable = strncasecmp(uri_text, "turns:", 6) == 0 || strstr(uri_text, "transport=tcp");
+        if (tcp != reliable) continue;
+        char *uri = credential_uri(&escape_session, uri_text,
+                                   credentials->username, credentials->credential);
         if (uri) {
             ice_storage[ice_count] = uri;
             ice_servers[ice_count++] = uri;
         }
     }
-    http_session_cleanup(&escape_session);
-    if (ice_count == 0) {
+    if (relay) http_session_cleanup(&escape_session);
+    if (relay && ice_count == 0) {
         unavailable(result, "failed to construct TURN server URLs");
-        return ERR_OK;
+        return true;
     }
 
     rtc_state_t rtc;
@@ -590,7 +612,7 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
     memset(&rtc_config, 0, sizeof(rtc_config));
     rtc_config.iceServers = ice_servers;
     rtc_config.iceServersCount = ice_count;
-    rtc_config.iceTransportPolicy = RTC_TRANSPORT_POLICY_RELAY;
+    rtc_config.iceTransportPolicy = relay ? RTC_TRANSPORT_POLICY_RELAY : RTC_TRANSPORT_POLICY_ALL;
     rtc_config.disableAutoNegotiation = true;
     rtc_config.maxMessageSize = 64 * 1024;
     rtc.pc = rtcCreatePeerConnection(&rtc_config);
@@ -598,7 +620,7 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
     if (rtc.pc < 0) {
         pthread_mutex_destroy(&rtc.mutex);
         unavailable(result, "failed to create libdatachannel peer connection");
-        return ERR_OK;
+        return true;
     }
     rtcSetUserPointer(rtc.pc, &rtc);
     rtcSetGatheringStateChangeCallback(rtc.pc, gathering_callback);
@@ -614,7 +636,7 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         rtcDeletePeerConnection(rtc.pc);
         pthread_mutex_destroy(&rtc.mutex);
         unavailable(result, "failed to create unreliable packet-loss data channel");
-        return ERR_OK;
+        return true;
     }
     rtcSetUserPointer(rtc.dc, &rtc);
     rtcSetOpenCallback(rtc.dc, open_callback);
@@ -624,7 +646,7 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
 
     char reason[256] = {0};
     if (rtcSetLocalDescription(rtc.pc, "offer") < 0 ||
-        !wait_flag(config, &rtc, &rtc.gathering_complete, 10000)) {
+        !wait_flag(config, &rtc, &rtc.gathering_complete, timeout)) {
         snprintf(reason, sizeof(reason), "%s", "ICE gathering timeout");
         goto unavailable_cleanup;
     }
@@ -633,15 +655,15 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         snprintf(reason, sizeof(reason), "%s", "failed to read local SDP offer");
         goto unavailable_cleanup;
     }
-    if (!offer_has_relay(offer)) {
+    if (relay && !offer_has_relay(offer)) {
         free(offer);
-        snprintf(reason, sizeof(reason), "%s", "ICE gathering produced no TURN relay candidate");
+        snprintf(reason, sizeof(reason), "%s", tcp ? "No TURN/TCP candidate from this ICE backend" : "ICE gathering produced no TURN relay candidate");
         goto unavailable_cleanup;
     }
-    char test_id[96] = {0};
     char *answer = exchange_offer(config, offer, test_id, sizeof(test_id), error, error_len);
     free(offer);
     if (!answer) {
+        can_fallback = false;
         snprintf(reason, sizeof(reason), "signaling failed: %s", error);
         goto unavailable_cleanup;
     }
@@ -651,17 +673,17 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         goto unavailable_cleanup;
     }
     free(answer);
-    if (!wait_flag(config, &rtc, &rtc.open, 15000)) {
+    if (!wait_flag(config, &rtc, &rtc.open, timeout)) {
         snprintf(reason, sizeof(reason), "%s", "ICE/data-channel connection timeout");
         goto unavailable_cleanup;
     }
 
-    if (!selected_relay(rtc.pc)) {
-        snprintf(reason, sizeof(reason), "%s", "selected ICE path is not a verified TURN relay");
+    if (!selected_path(rtc.pc, relay)) {
+        snprintf(reason, sizeof(reason), "%s", relay ? "selected ICE path is not a verified TURN relay" : "selected ICE path is not direct UDP");
         goto unavailable_cleanup;
     }
 
-    int actual_sent = 0;
+    can_fallback = false;
     for (int index = 0; index < PACKET_LOSS_COUNT && !config_canceled(config); index++) {
         pthread_mutex_lock(&rtc.mutex);
         bool failed = rtc.failed;
@@ -709,8 +731,8 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         rtt.p90 = stats_percentile(rtts, (size_t)ack_count, 90);
         jitter = stats_jitter(rtts, (size_t)ack_count);
     }
-    if (!selected_relay(rtc.pc)) {
-        snprintf(reason, sizeof(reason), "%s", "TURN relay path lost during packet test");
+    if (!selected_path(rtc.pc, relay)) {
+        snprintf(reason, sizeof(reason), "%s", relay ? "TURN relay path lost during packet test" : "direct path lost during packet test");
         goto unavailable_cleanup;
     }
     packet_report_t report;
@@ -721,6 +743,9 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         goto unavailable_cleanup;
     }
 
+    memset(result, 0, sizeof(*result));
+    result->frame_size_bytes = NETSPEED_PACKET_FRAME_SIZE;
+    snprintf(result->path, sizeof(result->path), "%s", path);
     result->sent = actual_sent;
     result->received = ack_count;
     result->loss_percent = loss_percent(actual_sent, ack_count);
@@ -739,17 +764,29 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
     result->rtt_stats_ms = rtt;
     result->jitter_ms = jitter;
     snprintf(result->test_id, sizeof(result->test_id), "%s", test_id);
-    result->unavailable = false;
+    if (tcp) {
+        result->unavailable = true;
+        result->reverse_loss_available = result->forward_loss_available = false;
+        snprintf(result->reason, sizeof(result->reason), "TURN over TCP can mask packet loss");
+    }
 
     rtcClose(rtc.dc);
     rtcDeleteDataChannel(rtc.dc);
     rtcClosePeerConnection(rtc.pc);
     rtcDeletePeerConnection(rtc.pc);
     pthread_mutex_destroy(&rtc.mutex);
-    return ERR_OK;
+    return false;
 
 unavailable_cleanup:
+    if (test_id[0]) cancel_test(config, test_id);
     unavailable(result, reason[0] ? reason : "packet-loss test unavailable");
+    if (!can_fallback && actual_sent > 0) {
+        snprintf(result->path, sizeof(result->path), "%s", path);
+        result->sent = actual_sent;
+        pthread_mutex_lock(&rtc.mutex);
+        result->received = rtc.ack_count;
+        pthread_mutex_unlock(&rtc.mutex);
+    }
     if (rtc.dc >= 0) {
         rtcClose(rtc.dc);
         rtcDeleteDataChannel(rtc.dc);
@@ -759,6 +796,54 @@ unavailable_cleanup:
         rtcDeletePeerConnection(rtc.pc);
     }
     pthread_mutex_destroy(&rtc.mutex);
+    return can_fallback;
+}
+
+int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *result,
+                    char *error, size_t error_len)
+{
+    memset(result, 0, sizeof(*result));
+    result->frame_size_bytes = NETSPEED_PACKET_FRAME_SIZE;
+    if (config->server_frame_version < NETSPEED_PACKET_FRAME_VERSION) {
+        unavailable(result, "server does not support exact-size packet-loss frames v1");
+        return ERR_OK;
+    }
+    if (!config->wake || config->wake->read_fd < 0) {
+        unavailable(result, "missing packet-test notification pipe");
+        return ERR_OK;
+    }
+    if (!packet_attempt(config, result, NULL, false, error, error_len) ||
+        config->no_turn || config_canceled(config)) return ERR_OK;
+    char direct_error[256];
+    snprintf(direct_error, sizeof(direct_error), "direct UDP: %.230s", result->reason);
+    turn_credentials_t credentials;
+    int status = fetch_turn_credentials(config, &credentials, error, error_len);
+    if (status != ERR_OK) {
+        unavailable(result, error);
+        return ERR_OK;
+    }
+    if (!has_turn_server(&credentials)) {
+        unavailable(result, "TURN relay is not configured");
+        return ERR_OK;
+    }
+
+    if (packet_attempt(config, result, &credentials, false, error, error_len) &&
+        !config_canceled(config)) {
+        /* libnice can use TCP. libjuice builds reject that URL and
+         * leave the test unavailable instead of labeling TCP as UDP. */
+        if (credentials.tcp_fallback[0]) {
+            credentials.server_count = 1;
+            memcpy(credentials.servers[0], credentials.tcp_fallback, MAX_ICE_SERVER_LEN);
+        }
+        for (int i = 0; i < credentials.server_count; i++) {
+            if (strstr(credentials.servers[i], "transport=tcp") ||
+                strncasecmp(credentials.servers[i], "turns:", 6) == 0) {
+                packet_attempt(config, result, &credentials, true, error, error_len);
+                break;
+            }
+        }
+    }
+    snprintf(result->fallback_reason, sizeof(result->fallback_reason), "%s", direct_error);
     return ERR_OK;
 }
 #endif

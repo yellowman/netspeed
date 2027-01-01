@@ -1384,13 +1384,8 @@ int speedtest_fetch_meta(speedtest_t *test)
 int speedtest_packet_loss(speedtest_t *test)
 {
     test->results.packet_loss_present = true;
-    if (test->results.meta.turn_relay_unconfigured) {
-        test->results.packet_loss.unavailable = true;
-        snprintf(test->results.packet_loss.reason, sizeof(test->results.packet_loss.reason),
-                 "TURN relay is not configured on this server");
-        return ERR_OK;
-    }
     packet_loss_config_t config = {
+        .no_turn = test->results.meta.turn_relay_unconfigured,
         .http = &test->http,
         .server_frame_version = test->results.meta.packet_loss_frame_version,
         .deadline = test->deadline,

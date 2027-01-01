@@ -9,6 +9,12 @@ The canonical feature and qualification matrix is
 [`../C_CLIENT_PARITY.md`](../C_CLIENT_PARITY.md). The wire and statistical
 contract is [`../MEASUREMENT_PROTOCOL_V2.md`](../MEASUREMENT_PROTOCOL_V2.md).
 
+The NetSpeed packet stage starts with direct UDP. If setup fails it can
+obtain credentials and use TURN/UDP. With a libnice backend, TURN/TCP can
+also check delivery but leaves loss percentages null. The pinned libjuice
+backend only supports UDP. See `packetLoss.path` and `fallbackReason` in
+JSON. Cloudflare loopback remains relay-only.
+
 ## Request sizing
 
 The native client uses the unloaded p90 RTT to size downloads and uploads
@@ -88,11 +94,11 @@ Required for the exact 1,200-byte packet-loss test:
 The Makefile works with GNU make and BSD pmake.
 
 ```sh
-# Auto-detect libdatachannel.
+# Require libdatachannel (WEBRTC=yes by default).
 make
 
-# Require the complete packet-test build.
-make WEBRTC=yes
+# Opt into detection when building on a machine with unknown dependencies.
+make WEBRTC=auto
 
 # Explicit HTTP-only build; packet loss is reported unavailable.
 make WEBRTC=no

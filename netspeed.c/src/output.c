@@ -211,6 +211,7 @@ void output_results(const results_t *r)
     const test_confidence_t *c = &r->test_confidence;
     const packet_loss_result_t *p = &r->packet_loss;
     report_field("Packet topology", "server-peer");
+    if (p->path[0]) report_field("Packet path", p->path);
     if (!r->packet_loss_present || p->unavailable) {
         report_field("Packet loss", "N/A");
         report_field("Packet test", !r->packet_loss_present ? "Skipped" : p->reason);

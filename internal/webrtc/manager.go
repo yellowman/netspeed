@@ -64,7 +64,7 @@ func (state SessionState) String() string {
 // Config holds WebRTC manager configuration.
 type Config struct {
 	ICEServers           []pion.ICEServer
-	LocalIP              net.IP        // Only when the embedded relay and peer share this address.
+	LocalIP              net.IP        // Optional bound host address for the UDP peer.
 	IdleTimeout          time.Duration // Close session if no packets or state activity occurs for this duration.
 	MaxSessionTime       time.Duration // Maximum session lifetime (safety net).
 	CleanupTicker        time.Duration // How often to scan for expired sessions.

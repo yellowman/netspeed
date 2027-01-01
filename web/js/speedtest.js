@@ -2500,26 +2500,27 @@ const SpeedTest = (function() {
         try {
             return await gather(urls, ice);
         } catch (error) {
-            const tcp = credentials.tcpFallback;
+            const tcp = [credentials.tcpFallback].flat().filter(u => typeof u === 'string' &&
+                /^turns?:/i.test(u) && turnTransport(u) !== 'udp');
             if (error.name === 'AbortError' || ice.state === 'new' || ice.relayCandidates !== 0 || ice.relayEvents ||
                 ice.transports.some(transport => transport !== 'udp') ||
                 ice.errorCodes.some(code => code !== 701) ||
-                typeof tcp !== 'string' || !/^turn:/i.test(tcp) || turnTransport(tcp) !== 'tcp') throw error;
+                !tcp.length) throw error;
             ice.tcpFallback = {};
-            return gather([tcp], ice.tcpFallback);
+            return gather(tcp, ice.tcpFallback);
         }
     }
 
     // Start the channel deadline only after applying the answer. Test the
     // current states as well, since a local channel may already be open.
-    async function waitForPacketChannel(pc, dc, signal) {
+    async function waitForPacketChannel(pc, dc, signal, timeout = 15000) {
         let timer, abort;
         try {
             await new Promise((resolve, reject) => {
                 abort = () => reject(new DOMException('Aborted', 'AbortError'));
                 if (signal?.aborted) return abort();
                 signal?.addEventListener('abort', abort, { once: true });
-                timer = setTimeout(() => reject(new Error('TURN data channel timed out')), 15000);
+                timer = setTimeout(() => reject(new Error('WebRTC data channel timed out')), timeout);
                 dc.onerror = () => reject(new Error('Data channel error'));
                 dc.onclose = () => reject(new Error('Data channel closed'));
                 dc.onopen = resolve;
@@ -2539,6 +2540,136 @@ const SpeedTest = (function() {
         }
     }
 
+    async function gatherDirect(signal, evidence) {
+        const start = performance.now();
+        const pc = new RTCPeerConnection({ iceServers: [], iceTransportPolicy: 'all' });
+        let timer, abort;
+        try {
+            const dc = pc.createDataChannel('packet-loss', { ordered: false, maxRetransmits: 0 });
+            dc.binaryType = 'arraybuffer';
+            await pc.setLocalDescription(await pc.createOffer());
+            const offer = await new Promise((resolve, reject) => {
+                abort = () => reject(new DOMException('Aborted', 'AbortError'));
+                if (signal?.aborted) return abort();
+                signal?.addEventListener('abort', abort, { once: true });
+                const check = (deadline = false) => {
+                    const current = pc.localDescription;
+                    evidence.candidates = (current?.sdp || '').match(/^a=candidate:\S+ \d+ udp .* typ host\b/gim)?.length || 0;
+                    if (pc.iceGatheringState !== 'complete' && !deadline) return;
+                    if (evidence.candidates) resolve(current);
+                    else reject(new Error('No direct UDP candidate'));
+                };
+                pc.onicecandidate = pc.onicegatheringstatechange = () => check();
+                timer = setTimeout(() => check(true), 1500);
+                check();
+            });
+            return { pc, dc, offer };
+        } catch (e) {
+            pc.close();
+            throw e;
+        } finally {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+            pc.onicecandidate = pc.onicegatheringstatechange = null;
+            evidence.durationMs = Math.round(performance.now() - start);
+        }
+    }
+
+    async function cancelPacketTest(testId) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1000);
+        try {
+            await fetch(apiURL('/api/packet-test/cancel'), requestOptions({
+                method: 'POST', headers: authenticatedHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ testId }), signal: controller.signal
+            }));
+        } catch (_) { /* Older servers expire abandoned sessions. */ }
+        finally { clearTimeout(timer); }
+    }
+
+    async function connectPacketPath({ pc, dc, offer }, signal, path) {
+        let testId;
+        try {
+            const offerResponse = await fetch(apiURL('/api/packet-test/offer'), requestOptions({
+                method: 'POST',
+                headers: authenticatedHeaders({ 'Content-Type': 'application/json' }),
+                cache: 'no-store',
+                signal,
+                body: JSON.stringify({
+                    sdp: offer.sdp,
+                    type: offer.type,
+                    testProfile: 'loss-exact-v1'
+                })
+            }));
+            if (!offerResponse.ok) throw new Error(`Packet test offer failed: HTTP ${offerResponse.status}`);
+            const offerType = (offerResponse.headers.get('Content-Type') || '').toLowerCase();
+            if (!offerType.startsWith('application/json')) throw new Error('Packet test offer returned non-JSON data');
+            const answer = await readJSONBody(offerResponse, MAX_SIGNALING_BODY_BYTES);
+            testId = answer.testId;
+            if (!testId || !answer.sdp || answer.type !== 'answer') throw new Error('Packet test offer returned an invalid answer');
+            await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
+            await waitForPacketChannel(pc, dc, signal, path === 'direct-udp' ? 3000 : 6000);
+            return { pc, dc, testId, name: path };
+        } catch (error) {
+            pc.close();
+            if (testId) await cancelPacketTest(testId);
+            // HTTP admission or signaling errors apply to every path.
+            if (!testId) error.signaling = true;
+            throw error;
+        }
+    }
+
+    // Gather relay candidates only when direct connectivity actually fails.
+    // Nothing after the first application probe may restart a measurement.
+    async function openPacketPath(ice, signal) {
+        if (typeof RTCPeerConnection === 'undefined') throw new Error('WebRTC unavailable');
+        const start = performance.now();
+        try {
+            const direct = await gatherDirect(signal, ice.direct);
+            return await connectPacketPath(direct, signal, 'direct-udp');
+        } catch (error) {
+            if (error.name === 'AbortError' || signal?.aborted || error.signaling) throw error;
+            ice.direct.reason = error.message;
+            if (results.meta?.turnRelayConfigured === false)
+                throw new Error(`Direct UDP failed (${error.message}). No TURN fallback configured.`);
+        } finally {
+            ice.direct.elapsedMs = Math.round(performance.now() - start);
+        }
+        const credResponse = await fetch(apiURL('/api/turn/credentials'), requestOptions({
+            cache: 'no-store',
+            headers: authenticatedHeaders(),
+            signal
+        }));
+        if (credResponse.status === 503) throw new Error('TURN is unavailable on this server (HTTP 503)');
+        if (!credResponse.ok) throw new Error(`TURN credentials failed: HTTP ${credResponse.status}`);
+        const credType = (credResponse.headers.get('Content-Type') || '').toLowerCase();
+        if (!credType.startsWith('application/json')) throw new Error('TURN credentials returned non-JSON data');
+        const turnCreds = await readJSONBody(credResponse, MAX_TURN_CREDENTIAL_BYTES);
+        // An external server can list both transports in servers. Never
+        // race a TCP allocation against UDP or score a mixed pool as UDP.
+        const urls = Array.isArray(turnCreds.servers)
+            ? turnCreds.servers.filter(u => typeof u === 'string' && /^turns?:/i.test(u)) : [];
+        const udp = urls.filter(u => turnTransport(u) === 'udp');
+        const reliable = urls.filter(u => turnTransport(u) !== 'udp');
+        const tcp = turnCreds.tcpFallback;
+        if (typeof tcp === 'string' && /^turns?:/i.test(tcp) && turnTransport(tcp) !== 'udp') reliable.push(tcp);
+        if (!udp.length && reliable.length) {
+            const attempt = await gatherPacketRelay({ ...turnCreds, servers: reliable, tcpFallback: null }, signal, ice);
+            return connectPacketPath(attempt, signal, 'turn-tcp');
+        }
+        const relay = await gatherPacketRelay({ ...turnCreds, servers: udp, tcpFallback: reliable }, signal, ice);
+        try {
+            return await connectPacketPath(relay, signal, ice.tcpFallback ? 'turn-tcp' : 'turn-udp');
+        } catch (error) {
+            if (error.name === 'AbortError' || signal?.aborted || error.signaling || ice.tcpFallback ||
+                !reliable.length) throw error;
+            ice.reason = error.message;
+            ice.tcpFallback = {};
+            const fallback = await gatherPacketRelay({ ...turnCreds, servers: reliable, tcpFallback: null }, signal, ice.tcpFallback);
+            return connectPacketPath(fallback, signal, 'turn-tcp');
+        }
+    }
+
     /**
      * Run an exact 1,200-byte WebRTC packet test and reconcile client ACKs with
      * the daemon's authoritative forward-path counters before accepting it.
@@ -2548,7 +2679,8 @@ const SpeedTest = (function() {
         let dc = null;
         let actualSent = 0;
         let acknowledgementCount = 0;
-        let testId, ice;
+        let testId, ice, path;
+        let reported = false;
 
         try {
             if (measurementProtocolVersion < REQUIRED_MEASUREMENT_PROTOCOL_VERSION ||
@@ -2560,26 +2692,9 @@ const SpeedTest = (function() {
                 return result;
             }
 
-            // Absence of this field on an older daemon still requires discovery.
-            if (results.meta?.turnRelayConfigured === false) {
-                results.packetLoss = unavailablePacketResult('TURN relay is not configured on this server');
-                return results.packetLoss;
-            }
-            const credResponse = await fetch(apiURL('/api/turn/credentials'), requestOptions({
-                cache: 'no-store',
-                headers: authenticatedHeaders(),
-                signal: abortController?.signal
-            }));
-            if (credResponse.status === 503) throw new Error('TURN is unavailable on this server (HTTP 503)');
-            if (!credResponse.ok) throw new Error(`TURN credentials failed: HTTP ${credResponse.status}`);
-            const credType = (credResponse.headers.get('Content-Type') || '').toLowerCase();
-            if (!credType.startsWith('application/json')) throw new Error('TURN credentials returned non-JSON data');
-            const turnCreds = await readJSONBody(credResponse, MAX_TURN_CREDENTIAL_BYTES);
-            ice = {};
-            const relay = await gatherPacketRelay(turnCreds, abortController?.signal, ice);
-            pc = relay.pc;
-            dc = relay.dc;
-            const offer = relay.offer;
+            ice = { direct: {} };
+            path = await openPacketPath(ice, abortController?.signal);
+            ({ pc, dc, testId } = path);
 
             const sendTimes = new Map();
             const acknowledgements = new Map();
@@ -2595,26 +2710,6 @@ const SpeedTest = (function() {
                     console.warn('Ignoring invalid packet-loss acknowledgement:', err.message);
                 }
             };
-
-            const offerResponse = await fetch(apiURL('/api/packet-test/offer'), requestOptions({
-                method: 'POST',
-                headers: authenticatedHeaders({ 'Content-Type': 'application/json' }),
-                cache: 'no-store',
-                signal: abortController?.signal,
-                body: JSON.stringify({
-                    sdp: offer.sdp,
-                    type: offer.type,
-                    testProfile: 'loss-exact-v1'
-                })
-            }));
-            if (!offerResponse.ok) throw new Error(`Packet test offer failed: HTTP ${offerResponse.status}`);
-            const offerType = (offerResponse.headers.get('Content-Type') || '').toLowerCase();
-            if (!offerType.startsWith('application/json')) throw new Error('Packet test offer returned non-JSON data');
-            const answer = await readJSONBody(offerResponse, MAX_SIGNALING_BODY_BYTES);
-            testId = answer.testId;
-            if (!testId || !answer.sdp || answer.type !== 'answer') throw new Error('Packet test offer returned an invalid answer');
-            await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
-            await waitForPacketChannel(pc, dc, abortController?.signal);
 
             for (let attempt = 0; attempt < CONFIG.packetLossPackets; attempt++) {
                 if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -2652,8 +2747,14 @@ const SpeedTest = (function() {
             // The relay candidate itself can say "udp" even when the hop
             // between the browser and TURN uses a reliable byte stream.
             const relayProtocol = results.dataChannelStats?.relayProtocol;
-            const reliable = !!ice.tcpFallback || relayProtocol === 'tcp' || relayProtocol === 'tls' ||
-                !ice.transports.includes('udp');
+            const direct = path.name === 'direct-udp';
+            const stats = results.dataChannelStats;
+            if (!stats?.localCandidateType || stats.remoteCandidateType === 'relay' ||
+                (stats.localCandidateType === 'relay') === direct || stats.protocol !== 'udp') {
+                throw new Error('Could not verify selected WebRTC UDP path');
+            }
+            const reliable = !direct && (path.name === 'turn-tcp' || relayProtocol === 'tcp' ||
+                relayProtocol === 'tls' || !ice.transports.every(t => t === 'udp'));
 
             const reportResponse = await fetch(apiURL('/api/packet-test/report'), requestOptions({
                 method: 'POST',
@@ -2680,6 +2781,7 @@ const SpeedTest = (function() {
                 throw new Error('Packet report did not satisfy the exact-frame protocol');
             }
             validatePacketReport(report, actualSent, acknowledgementCount);
+            reported = true;
 
             const forwardReceived = report.forwardReceived;
             const acknowledgementsSent = report.acknowledgementsSent;
@@ -2690,6 +2792,9 @@ const SpeedTest = (function() {
                 : null;
 
             const result = {
+                path: reliable ? 'turn-tcp' : path.name,
+                deliveryTransport: reliable ? 'tcp' : 'udp',
+                fallbackReason: ice.direct.reason,
                 sent: actualSent,
                 received: acknowledgementCount,
                 lossPercent: transactionLoss,
@@ -2730,12 +2835,14 @@ const SpeedTest = (function() {
                 testId
             );
             if (ice) result.ice = ice;
+            if (path) result.path = path.name;
             results.packetLoss = result;
             if (callbacks.onError) callbacks.onError('packetLoss', null, null, err);
             return result;
         } finally {
             try { dc?.close(); } catch (_) {}
             try { pc?.close(); } catch (_) {}
+            if (testId && !reported) await cancelPacketTest(testId);
         }
     }
 
@@ -3291,7 +3398,7 @@ const SpeedTest = (function() {
             let connectionType = 'unknown';
             let localCandidateType = '';
             let remoteCandidateType = '';
-            let protocol = 'udp';
+            let protocol = '';
             let relayProtocol;
             let bytesSent = 0;
             let bytesReceived = 0;
@@ -3310,26 +3417,16 @@ const SpeedTest = (function() {
                 }
             });
 
-            // Find active candidate-pair with multiple strategies
-            let activePair = null;
-
+            // Use the transport's actual selection. A successful check on a
+            // different pair is not evidence that it carried these probes.
+            let activePair;
             stats.forEach(report => {
-                if (report.type === 'candidate-pair') {
-                    // Strategy 1: nominated pair (Chrome)
-                    // Strategy 2: succeeded state (Firefox/Safari)
-                    // Strategy 3: in-progress with RTT (fallback)
-                    const isActive = report.nominated ||
-                                     report.state === 'succeeded' ||
-                                     (report.state === 'in-progress' && report.currentRoundTripTime !== undefined);
-
-                    if (isActive) {
-                        // Prefer pairs with RTT data
-                        if (!activePair || (report.currentRoundTripTime !== undefined && activePair.currentRoundTripTime === undefined)) {
-                            activePair = report;
-                        }
-                    }
-                }
-
+                if (report.type === 'transport' && report.selectedCandidatePairId)
+                    activePair = stats.get(report.selectedCandidatePairId);
+            });
+            stats.forEach(report => {
+                if (!activePair && report.type === 'candidate-pair' && report.state === 'succeeded' &&
+                    (report.selected || report.nominated)) activePair = report;
                 if (report.type === 'data-channel') {
                     bytesSent = report.bytesSent || 0;
                     bytesReceived = report.bytesReceived || 0;
@@ -3546,7 +3643,7 @@ const SpeedTest = (function() {
             while (isPaused) await resumed;
             if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
             emitStageChange('packet-loss', 'running');
-            if (callbacks.onProgress && meta.turnRelayConfigured !== false) callbacks.onProgress('packet-loss', 0);
+            if (callbacks.onProgress) callbacks.onProgress('packet-loss', 0);
             const packetResult = await runPacketLossTest();
             if (packetResult?.unavailable) {
                 emitStageChange('packet-loss', 'unavailable', {
@@ -3716,6 +3813,7 @@ const SpeedTest = (function() {
             encodePacketFrame,
             decodePacketFrame,
             validatePacketReport,
+            runPacketLossTest,
             gatherRelayOffer,
             gatherPacketRelay,
             waitForPacketChannel,

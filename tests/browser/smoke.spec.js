@@ -529,35 +529,66 @@ test('Phosphor fits an unavailable reading and long failure reason in 40 columns
     expect(JSON.parse(await page.locator('#rawEvidence').textContent()).packetLoss.reason).toBe(reason);
 });
 
-test('Standard measures packet delivery through an actual TURN allocation', async ({ page }) => {
-    test.skip(process.env.NETSPEED_E2E_TURN !== '1', 'Requires embedded TURN');
-    test.setTimeout(90000);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await boundedMeasurement(page, '/', { packets: true });
-    await page.evaluate(() => {
-        Object.assign(window.NetspeedApp.SpeedTest.CONFIG, {
-            latencyProbes: 5,
-            packetLossPackets: 30, packetLossExtraWait: 500
+for (const blockDirect of [false, true]) {
+    test(`Standard measures packet delivery through ${blockDirect ? 'TURN fallback' : 'direct UDP when host candidates are available'}`, async ({ page }) => {
+        test.skip(process.env.NETSPEED_E2E_TURN !== '1', 'Requires embedded TURN');
+        test.setTimeout(90000);
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        let credentials = 0;
+        page.on('request', request => {
+            if (request.url().endsWith('/api/turn/credentials')) credentials++;
         });
+        if (blockDirect) {
+            // Simulate a browser refusing the direct peer. TURN, the selected
+            // candidate pair, data channel and peer counters are real.
+            await page.addInitScript(() => {
+                const Peer = window.RTCPeerConnection;
+                window.RTCPeerConnection = class extends Peer {
+                    constructor(config) {
+                        if (config.iceTransportPolicy !== 'relay') throw new Error('Direct path blocked');
+                        super(config);
+                    }
+                };
+            });
+        }
+        await boundedMeasurement(page, '/', { packets: true });
+        await page.evaluate(() => {
+            Object.assign(window.NetspeedApp.SpeedTest.CONFIG, {
+                latencyProbes: 5,
+                packetLossPackets: 30, packetLossExtraWait: 500
+            });
+        });
+        await page.locator('#startTestBtn').click();
+        await expect(page.locator('#progressStatus')).toHaveText('Test complete', { timeout: 75000 });
+        const result = JSON.parse(await page.locator('#rawEvidence').textContent());
+        expect(result.stageOutcomes['packet-loss']).toMatchObject({ outcome: 'succeeded' });
+        // Some CI network namespaces expose no host candidates to Chromium.
+        // A usable host offer must always win and never request credentials.
+        const relay = blockDirect || result.packetLoss.ice.direct.candidates === 0;
+        expect(credentials).toBe(relay ? 1 : 0);
+        expect(result.packetLoss.path).toBe(relay ? 'turn-udp' : 'direct-udp');
+        expect(result.dataChannelStats.protocol).toBe('udp');
+        if (relay) {
+            expect(result.dataChannelStats.localCandidateType).toBe('relay');
+            expect(result.packetLoss.ice.relayCandidates).toBeGreaterThan(0);
+            expect(result.packetLoss.ice.transports).toEqual(['udp']);
+            expect(result.packetLoss.fallbackReason).toBe(blockDirect ? 'Direct path blocked' : 'No direct UDP candidate');
+        } else {
+            expect(result.dataChannelStats.localCandidateType).not.toBe('relay');
+            expect(result.packetLoss.ice.direct.candidates).toBeGreaterThan(0);
+        }
+        expect(result.packetLoss.frameSizeBytes).toBe(1200);
+        expect(result.packetLoss.sent).toBe(30);
+        expect(result.packetLoss.received).toBeGreaterThan(0);
+        expect(result.packetLoss.received).toBeLessThanOrEqual(result.packetLoss.acknowledgementsSent);
+        expect(result.packetLoss.acknowledgementsSent).toBeLessThanOrEqual(result.packetLoss.forwardReceived);
+        await expect(page.locator('#connectionPath')).toHaveText(relay ? 'TURN relay' : 'Direct UDP');
+        await expect(page.locator('#connectionRibbon')).toContainText(relay ? 'TURN relay' : 'Direct UDP');
+        await expect(page.locator('#measurementNotes')).not.toContainText('TURN relay');
+        expect(errors).toEqual([]);
     });
-    await page.locator('#startTestBtn').click();
-    await expect(page.locator('#progressStatus')).toHaveText('Test complete', { timeout: 75000 });
-    const result = JSON.parse(await page.locator('#rawEvidence').textContent());
-    expect(result.stageOutcomes['packet-loss']).toMatchObject({ outcome: 'succeeded' });
-    expect(result.dataChannelStats.localCandidateType).toBe('relay');
-    expect(result.packetLoss.ice.relayCandidates).toBeGreaterThan(0);
-    expect(result.packetLoss.ice.transports).toEqual(['udp']);
-    expect(result.packetLoss.frameSizeBytes).toBe(1200);
-    expect(result.packetLoss.sent).toBe(30);
-    expect(result.packetLoss.received).toBeGreaterThan(0);
-    expect(result.packetLoss.received).toBeLessThanOrEqual(result.packetLoss.acknowledgementsSent);
-    expect(result.packetLoss.acknowledgementsSent).toBeLessThanOrEqual(result.packetLoss.forwardReceived);
-    await expect(page.locator('#connectionPath')).toHaveText('TURN relay');
-    await expect(page.locator('#connectionRibbon')).toContainText('TURN relay');
-    await expect(page.locator('#measurementNotes')).not.toContainText('TURN relay');
-    expect(errors).toEqual([]);
-});
+}
 
 test('Standard starts with one test control and keeps details accessible', async ({ page }) => {
     await page.goto('/');
@@ -712,5 +743,6 @@ test('missing the third upload echo fails overlap but preserves independent UDP 
     expect(result.stageOutcomes['packet-loss'].outcome).toBe('succeeded');
     expect(result.packetLoss.received).toBeGreaterThan(0);
     expect(result.packetLoss.ice.tcpFallback).toBeUndefined();
-    expect(result.dataChannelStats.relayProtocol).toBe('udp');
+    expect(result.packetLoss.path).toBe(result.packetLoss.ice.direct.candidates ? 'direct-udp' : 'turn-udp');
+    expect(result.dataChannelStats.protocol).toBe('udp');
 });

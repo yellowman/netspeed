@@ -207,7 +207,7 @@
         } else if (packet?.unavailable) branches.push({ from: 'Packet delivery', link: 'Not measured', to: packet.reason || 'Path unavailable' });
         else if (packet) {
             const type = data.dataChannelStats?.connectionType;
-            const path = { relay: 'TURN relay', srflx: 'STUN NAT', host: 'Host candidate', prflx: 'Peer-reflexive candidate' }[type];
+            const path = packet.path === 'direct-udp' ? 'Direct UDP' : { relay: 'TURN relay', srflx: 'STUN NAT', host: 'Host candidate', prflx: 'Peer-reflexive candidate' }[type];
             branches.push({ from: 'Packet delivery', link: path || 'Topology not recorded', to: Number.isFinite(packet.lossPercent) ? `${packet.lossPercent.toFixed(2)}% loss` : 'Loss not measured' });
         }
         return branches;

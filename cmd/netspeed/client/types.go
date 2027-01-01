@@ -164,6 +164,8 @@ type RTTStats struct {
 // WebRTC packet test. Sent/Received/LossPercent remain aliases for round-trip
 // transaction loss for compatibility with existing result consumers.
 type PacketLossResult struct {
+	Path                              string   `json:"path,omitempty"`
+	FallbackReason                    string   `json:"fallbackReason,omitempty"`
 	Sent                              int      `json:"sent"`
 	Received                          int      `json:"received"`
 	LossPercent                       float64  `json:"lossPercent"`
@@ -188,6 +190,8 @@ type PacketLossResult struct {
 // MarshalJSON keeps a measured 0% loss distinct from an unavailable test.
 func (r PacketLossResult) MarshalJSON() ([]byte, error) {
 	type packetLossJSON struct {
+		Path                              string   `json:"path,omitempty"`
+		FallbackReason                    string   `json:"fallbackReason,omitempty"`
 		Sent                              int      `json:"sent"`
 		Received                          int      `json:"received"`
 		LossPercent                       *float64 `json:"lossPercent"`
@@ -222,6 +226,7 @@ func (r PacketLossResult) MarshalJSON() ([]byte, error) {
 		reverseLoss = nil
 	}
 	return json.Marshal(packetLossJSON{
+		Path: r.Path, FallbackReason: r.FallbackReason,
 		Sent: r.Sent, Received: r.Received, LossPercent: transactionLoss,
 		TransactionLossPercent: transactionLoss,
 		ForwardSent:            r.ForwardSent, ForwardReceived: r.ForwardReceived,

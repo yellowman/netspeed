@@ -9,7 +9,7 @@ DESTDIR?=
 BINDIR?=${PREFIX}/bin
 BIN_DIR?=bin
 NETSPEED_DEBUG?=no
-WEBRTC?=auto
+WEBRTC?=yes
 WEBRTC_STATIC?=no
 VERSION?=dev
 COMMIT?=unknown
@@ -108,7 +108,7 @@ integration:
 	${GO} test -tags=integration -count=1 -timeout=3m ./tests/integration
 
 integration-turn:
-	NETSPEED_E2E_TURN=1 ${GO} test -tags=integration -run TestEmbeddedTURNPacketLoss -count=1 -timeout=2m ./tests/integration
+	NETSPEED_E2E_TURN=1 ${GO} test -tags=integration -run 'Test(Direct|EmbeddedTURN)PacketLoss' -count=1 -timeout=2m ./tests/integration
 
 integration-c-turn:
 	@test -x "$${NETSPEED_C_CLIENT:-$$(pwd)/${BIN_DIR}/netspeed-c}" || { echo "WEBRTC=yes netspeed-c is required" >&2; exit 1; }

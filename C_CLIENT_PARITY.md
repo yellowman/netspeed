@@ -74,12 +74,12 @@ contract must update and test all three implementations: Go, C, and browser.
 
 A complete C build uses libdatachannel's C API for the exact v2 packet test. It:
 
-1. obtains short-lived ICE/TURN credentials from `/api/turn/credentials`;
-2. creates a relay-only peer connection and an unordered, unreliable data
-   channel named `packet-loss`;
-3. requires a relay candidate before exchanging SDP through
-   `/api/packet-test/offer` and checks the selected local ICE candidate
-   before sending probes and again before reporting results;
+1. tries a direct UDP peer and the unordered, unreliable `packet-loss` channel;
+2. only after failed setup obtains credentials to try TURN/UDP, followed by
+   diagnostic TURN/TCP if supported by the backend;
+3. exchanges SDP at `/api/packet-test/offer`, releases failed sessions via
+   `/api/packet-test/cancel` and checks the selected pair before probes and
+   again before reporting;
 4. sends 1,000 exact 1,200-byte `NSPL` version-1 probe frames at 10 ms spacing;
 5. validates every acknowledgement's magic, version, type, sequence, declared
    length, and deterministic padding;

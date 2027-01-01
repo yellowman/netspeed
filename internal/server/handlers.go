@@ -598,6 +598,28 @@ func (s *Server) handlePacketTestOffer(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Release a failed negotiation before a fallback offer uses the same
+// per-client slot. A cancel is idempotent and never creates a measurement.
+func (s *Server) handlePacketTestCancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		TestID string `json:"testId"`
+	}
+	if !s.decodeControlJSON(w, r, s.cfg.MaxReportBodyBytes, &req) {
+		return
+	}
+	if req.TestID == "" {
+		http.Error(w, "testId is required", http.StatusBadRequest)
+		return
+	}
+	s.webrtcManager.CompletePacketLossSession(req.TestID, s.clientIP(r))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // PacketTestReportRequest is the request body for /api/packet-test/report.
 type PacketTestReportRequest struct {
 	TestID            string  `json:"testId"`

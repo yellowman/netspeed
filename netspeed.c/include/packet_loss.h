@@ -13,6 +13,7 @@ typedef void (*packet_progress_fn)(const char *stage, int current, int total, do
 typedef struct {
     http_client_t *http;
     int server_frame_version;
+    bool no_turn;
     struct timespec deadline;
     volatile sig_atomic_t *aborted;
     packet_progress_fn progress;

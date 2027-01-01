@@ -296,7 +296,7 @@ A truncated, oversized, rejected, or unverifiable upload is not a sample.
 
 #### 2.2.1 `GET /api/turn/credentials`
 
-**purpose:** obtain temporary TURN credentials for WebRTC packet loss test.
+**purpose:** obtain temporary TURN credentials after direct UDP setup fails.
 
 **response (200)**
 
@@ -862,7 +862,7 @@ Retry with: netspeed -s https://speed.example.com
 |-------|-------------|
 | ICE connection timeout | `Packet Loss: N/A (ICE timeout)` |
 | ICE connection failed | `Packet Loss: N/A (connection failed)` |
-| TURN not configured | `Packet Loss: N/A (TURN unavailable)` |
+| Direct UDP failed and TURN not configured | `Packet Loss: N/A (TURN unavailable)` |
 | Data channel error | `Packet Loss: N/A (channel error)` |
 
 **N/A display in results:**
@@ -1014,20 +1014,10 @@ and close idle connections at the end of a run.
 
 ### 10.2 WebRTC configuration (pion/webrtc)
 
-```go
-func newPeerConnection(turnCreds TURNCredentials) (*webrtc.PeerConnection, error) {
-    config := webrtc.Configuration{
-        ICEServers: []webrtc.ICEServer{{
-            URLs:       turnCreds.Servers,
-            Username:   turnCreds.Username,
-            Credential: turnCreds.Credential,
-        }},
-        ICETransportPolicy: webrtc.ICETransportPolicyRelay, // Force TURN
-    }
-
-    return webrtc.NewPeerConnection(config)
-}
-```
+The first peer uses UDP host candidates and no ICE servers. For a relay
+attempt the client creates a fresh Pion peer with
+`ICETransportPolicyRelay` and only the URLs for that transport. The
+selected pair must match the expected path before sending and reporting.
 
 ### 10.3 payload generation
 
@@ -1212,10 +1202,9 @@ Note: Quick mode uses fewer samples. Run without
 
 ---
 
-## 14. TURN protocol specification
 ## 14. packet-loss transport specification
 
-The packet test is a WebRTC data-channel transaction carried over a TURN relay.
+The packet test uses a WebRTC data channel over direct UDP or a TURN relay.
 Clients do not implement a second measurement protocol at the raw TURN layer.
 The daemon owns the answering peer and authoritative forward-path counters.
 
@@ -1223,9 +1212,10 @@ The daemon owns the answering peer and authoritative forward-path counters.
 
 Both command-line clients:
 
-1. fetch short-lived ICE/TURN configuration from `GET /api/turn/credentials`;
-2. require at least one `turn:` or `turns:` URL;
-3. create a relay-only peer connection;
+1. try a direct UDP connection without fetching credentials;
+2. on setup failure release any pending test via `POST /api/packet-test/cancel`;
+3. if needed, obtain credentials for a relay-only peer via
+   `GET /api/turn/credentials`, trying UDP before diagnostic TCP;
 4. create an unordered, unreliable data channel named `packet-loss` with zero
    retransmissions;
 5. exchange a complete SDP offer/answer through
@@ -1239,16 +1229,16 @@ Both command-line clients:
 10. report transaction, forward, and reverse-acknowledgement loss separately.
 
 Every frame is validated against the binary layout and deterministic padding in
-[`MEASUREMENT_PROTOCOL_V2.md`](MEASUREMENT_PROTOCOL_V2.md). Missing credentials,
-TURN, WebRTC support, signaling, or authoritative counters makes packet loss
-unavailable; it never becomes a measured zero.
+[`MEASUREMENT_PROTOCOL_V2.md`](MEASUREMENT_PROTOCOL_V2.md). Missing WebRTC,
+signaling or authoritative counters makes packet loss unavailable. A TCP
+relay can report counts but cannot supply loss percentages. Direct UDP
+requires no TURN credentials.
 
 ### 14.2 Go implementation
 
 The Go client uses Pion WebRTC. It supplies the daemon-issued ICE server URLs,
-username, and credential through `webrtc.Configuration`, forces
-`ICETransportPolicyRelay`, waits for ICE gathering before signaling, and uses
-Pion's unordered data channel with `MaxRetransmits: 0`.
+username and credential only on fallback. It waits for ICE gathering
+before signaling and uses Pion's unordered data channel with `MaxRetransmits: 0`.
 
 Its implementation is in `cmd/netspeed/client/webrtc.go` and the shared binary
 frame implementation is in `internal/protocol`.
@@ -1256,13 +1246,13 @@ frame implementation is in `internal/protocol`.
 ### 14.3 native C implementation
 
 The C client uses libdatachannel's C API. It embeds the URL-escaped username and
-credential in each TURN URL, forces `RTC_TRANSPORT_POLICY_RELAY`, disables
+credential in each TURN URL, requires `RTC_TRANSPORT_POLICY_RELAY` only on fallback, disables
 libdatachannel auto-negotiation so the HTTP signaling exchange owns the offer,
 and creates the same unordered unreliable channel.
 
 Its implementation is in `netspeed.c/src/packet_loss.c`. The build modes are:
 
-- `WEBRTC=yes`: libdatachannel is required; this is mandatory for an official C
+- `WEBRTC=yes` (default): libdatachannel is required; this is mandatory for an official C
   release binary;
 - `WEBRTC=auto`: use libdatachannel when discoverable and otherwise retain
   protocol-v2 throughput/latency with packet loss explicitly unavailable;
@@ -1278,7 +1268,7 @@ The packet test returns an unavailable result, with a reason, when any of the
 following occurs:
 
 - the server advertises an older packet-frame version;
-- no TURN relay URL is present;
+- direct setup fails and no TURN relay URL is present;
 - the client build lacks its WebRTC dependency;
 - ICE gathering, signaling, connection, or data-channel opening fails;
 - no exact-size probes can be sent;

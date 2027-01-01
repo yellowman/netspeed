@@ -5,25 +5,31 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/yellowman/netspeed/cmd/netspeed/internal/relay"
+	"github.com/yellowman/netspeed/internal/iceudp"
 	"github.com/yellowman/netspeed/internal/measurement"
 	"github.com/yellowman/netspeed/internal/protocol"
 )
 
 // TURN credentials from server.
 type turnCredentials struct {
-	Username   string   `json:"username"`
-	Credential string   `json:"credential"`
-	TTLSec     int      `json:"ttlSec"`
-	Servers    []string `json:"servers"`
+	TCPFallback string   `json:"tcpFallback"`
+	Username    string   `json:"username"`
+	Credential  string   `json:"credential"`
+	TTLSec      int      `json:"ttlSec"`
+	Servers     []string `json:"servers"`
 }
 
 // Signaling request/response.
@@ -232,14 +238,45 @@ func validatePacketReport(report packetTestReportResponse, probesSent, acknowled
 	return nil
 }
 
-func containsTURNURL(servers []string) bool {
-	for _, server := range servers {
-		lower := strings.ToLower(strings.TrimSpace(server))
-		if strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:") {
-			return true
+// Separate reliable relays so a TCP hop can never be scored as UDP.
+func turnPaths(creds *turnCredentials) (udp, tcp []string) {
+	urls := make([]string, 0, len(creds.Servers)+1)
+	urls = append(urls, creds.Servers...)
+	for _, raw := range append(urls, creds.TCPFallback) {
+		raw = strings.TrimSpace(raw)
+		u, err := stun.ParseURI(raw)
+		if err != nil || (u.Scheme != stun.SchemeTypeTURN && u.Scheme != stun.SchemeTypeTURNS) {
+			continue
+		}
+		if u.Proto == stun.ProtoTypeUDP && u.Scheme == stun.SchemeTypeTURN {
+			udp = append(udp, raw)
+		} else {
+			tcp = append(tcp, raw)
 		}
 	}
-	return false
+	return
+}
+
+func (c *Client) cancelPacketTest(ctx context.Context, id string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	body, _ := json.Marshal(map[string]string{"testId": id})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+"/api/packet-test/cancel", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	c.setRequestHeaders(req)
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := c.httpClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+func selectedPath(pc *webrtc.PeerConnection, relayed bool) bool {
+	pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair()
+	return err == nil && pair != nil && pair.Local != nil && pair.Remote != nil &&
+		pair.Local.Protocol == webrtc.ICEProtocolUDP && pair.Remote.Protocol == webrtc.ICEProtocolUDP &&
+		(pair.Local.Typ == webrtc.ICECandidateTypeRelay) == relayed && pair.Remote.Typ != webrtc.ICECandidateTypeRelay
 }
 
 // runPacketLossTestWebRTC runs the exact-size WebRTC packet loss test.
@@ -252,24 +289,69 @@ func (c *Client) runPacketLossTestWebRTC(ctx context.Context) (*PacketLossResult
 		}, nil
 	}
 
+	var localIP net.IP
+	if server, err := url.Parse(c.cfg.ServerURL); err == nil {
+		if strings.EqualFold(server.Hostname(), "localhost") {
+			localIP = net.IPv4(127, 0, 0, 1)
+		} else if ip := net.ParseIP(server.Hostname()); ip.IsLoopback() {
+			localIP = ip
+		}
+	}
+	pc, err := iceudp.New(localIP, webrtc.Configuration{})
+	if err == nil {
+		var result *PacketLossResult
+		result, err = c.packetAttempt(ctx, pc, "direct-udp")
+		if result != nil {
+			return result, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	reason := fmt.Sprintf("direct UDP: %v", err)
+	if c.turnRelayConfigured != nil && !*c.turnRelayConfigured {
+		return &PacketLossResult{Unavailable: true, Reason: reason + "; no TURN fallback configured"}, nil
+	}
 	credentials, err := c.fetchTURNCredentials(ctx)
 	if err != nil {
-		return &PacketLossResult{Unavailable: true, Reason: fmt.Sprintf("TURN unavailable: %v", err)}, nil
+		return nil, fmt.Errorf("%s; TURN unavailable: %w", reason, err)
 	}
-	if !containsTURNURL(credentials.Servers) {
-		return &PacketLossResult{Unavailable: true, Reason: "TURN relay is not configured"}, nil
+	udp, tcp := turnPaths(credentials)
+	if len(udp)+len(tcp) == 0 {
+		return nil, fmt.Errorf("%s; no TURN fallback configured", reason)
 	}
+	for _, path := range []struct {
+		name string
+		urls []string
+	}{{"turn-udp", udp}, {"turn-tcp", tcp}} {
+		if len(path.urls) == 0 {
+			continue
+		}
+		peer, err := relay.NewPeerConnection(webrtc.ICEServer{URLs: path.urls, Username: credentials.Username, Credential: credentials.Credential})
+		if err == nil {
+			var result *PacketLossResult
+			result, err = c.packetAttempt(ctx, peer, path.name)
+			if result != nil {
+				result.FallbackReason = reason
+				return result, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		reason += fmt.Sprintf("; %s: %v", path.name, err)
+	}
+	return &PacketLossResult{Unavailable: true, Reason: reason}, nil
+}
 
-	peerConnection, err := relay.NewPeerConnection(webrtc.ICEServer{
-		URLs:       credentials.Servers,
-		Username:   credentials.Username,
-		Credential: credentials.Credential,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create peer connection: %w", err)
-	}
+// A nil result means setup failed. Never switch paths after sending a probe.
+func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerConnection, path string) (*PacketLossResult, error) {
 	defer peerConnection.Close()
-
+	relayed := path != "direct-udp"
+	timeout := 3 * time.Second
+	if relayed {
+		timeout = 6 * time.Second
+	}
 	ordered := false
 	maxRetransmits := uint16(0)
 	dataChannel, err := peerConnection.CreateDataChannel("packet-loss", &webrtc.DataChannelInit{
@@ -323,21 +405,35 @@ func (c *Client) runPacketLossTestWebRTC(ctx context.Context) (*PacketLossResult
 	if err != nil {
 		return nil, fmt.Errorf("create offer: %w", err)
 	}
+	gathered := webrtc.GatheringCompletePromise(peerConnection)
 	if err := peerConnection.SetLocalDescription(offer); err != nil {
 		return nil, fmt.Errorf("set local description: %w", err)
 	}
 	select {
-	case <-webrtc.GatheringCompletePromise(peerConnection):
-	case <-time.After(10 * time.Second):
-		return &PacketLossResult{Unavailable: true, Reason: "ICE gathering timeout"}, nil
+	case <-gathered:
+	case <-time.After(timeout):
+		return nil, errors.New("ICE gathering timeout")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 
-	signaling, err := c.exchangeOffer(ctx, peerConnection.LocalDescription().SDP)
+	local := peerConnection.LocalDescription()
+	if local == nil || !strings.Contains(local.SDP, "a=candidate:") || (relayed && !strings.Contains(local.SDP, " typ relay")) {
+		return nil, errors.New("no ICE candidate")
+	}
+	signaling, err := c.exchangeOffer(ctx, local.SDP)
 	if err != nil {
 		return &PacketLossResult{Unavailable: true, Reason: fmt.Sprintf("signaling failed: %v", err)}, nil
 	}
+	if signaling.TestID == "" {
+		return nil, errors.New("missing packet test ID")
+	}
+	reported := false
+	defer func() {
+		if !reported {
+			c.cancelPacketTest(ctx, signaling.TestID)
+		}
+	}()
 	if err := peerConnection.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeAnswer,
 		SDP:  signaling.SDP,
@@ -348,13 +444,16 @@ func (c *Client) runPacketLossTestWebRTC(ctx context.Context) (*PacketLossResult
 	select {
 	case <-opened:
 	case <-iceFailed:
-		return &PacketLossResult{Unavailable: true, Reason: "ICE connection failed"}, nil
-	case <-time.After(15 * time.Second):
-		return &PacketLossResult{Unavailable: true, Reason: "ICE connection timeout"}, nil
+		return nil, errors.New("ICE connection failed")
+	case <-time.After(timeout):
+		return nil, errors.New("ICE connection timeout")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 
+	if !selectedPath(peerConnection, relayed) {
+		return nil, errors.New("unexpected selected ICE path")
+	}
 	const packetCount = 1000
 	const packetInterval = 10 * time.Millisecond
 	actualSent := 0
@@ -392,7 +491,7 @@ sendLoop:
 	}
 
 	if actualSent == 0 {
-		return &PacketLossResult{Unavailable: true, Reason: "no exact-size packet probes were sent"}, nil
+		return &PacketLossResult{Path: path, Unavailable: true, Reason: "no exact-size packet probes were sent"}, nil
 	}
 	if err := waitForContext(ctx, 3*time.Second); err != nil {
 		return nil, err
@@ -425,6 +524,9 @@ sendLoop:
 		jitter = measurement.Jitter(roundTrips)
 	}
 
+	if !selectedPath(peerConnection, relayed) {
+		return &PacketLossResult{Path: path, Sent: actualSent, Received: ackCount, Unavailable: true, Reason: "ICE path changed during measurement"}, nil
+	}
 	report, err := c.reportPacketTest(ctx, packetTestReportRequest{
 		TestID:      signaling.TestID,
 		Sent:        actualSent,
@@ -437,6 +539,7 @@ sendLoop:
 	})
 	if err != nil {
 		return &PacketLossResult{
+			Path:        path,
 			Sent:        actualSent,
 			Received:    ackCount,
 			Unavailable: true,
@@ -445,8 +548,10 @@ sendLoop:
 		}, nil
 	}
 
+	reported = true
 	if err := validatePacketReport(report, actualSent, ackCount); err != nil {
 		return &PacketLossResult{
+			Path:        path,
 			Sent:        actualSent,
 			Received:    ackCount,
 			Unavailable: true,
@@ -466,7 +571,8 @@ sendLoop:
 		reverseLossPointer = &reverseLoss
 	}
 
-	return &PacketLossResult{
+	result := &PacketLossResult{
+		Path:                              path,
 		Sent:                              actualSent,
 		Received:                          ackCount,
 		LossPercent:                       transactionLoss,
@@ -484,5 +590,12 @@ sendLoop:
 		RTTStatsMs:                        rttStats,
 		JitterMs:                          jitter,
 		TestID:                            signaling.TestID,
-	}, nil
+	}
+	if path == "turn-tcp" {
+		result.Unavailable = true
+		result.Reason = "TURN over TCP can mask packet loss"
+		result.ForwardLossPercent = nil
+		result.ReverseAcknowledgementLossPercent = nil
+	}
+	return result, nil
 }

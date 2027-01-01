@@ -174,6 +174,9 @@ func (o *Output) Results(r *client.Results) {
 
 	// Packet loss. The compatibility summary is round-trip transaction loss;
 	// The current result model also exposes forward probes and reverse acknowledgements.
+	if r.PacketLoss != nil && r.PacketLoss.Path != "" {
+		fmt.Printf("  Packet path:  %s (%d/%d acknowledged)\n", r.PacketLoss.Path, r.PacketLoss.Received, r.PacketLoss.Sent)
+	}
 	if r.PacketLoss != nil && r.PacketLoss.Unavailable {
 		fmt.Printf("  Packet Loss:  %s\n", o.color(ColorYellow, "N/A ("+r.PacketLoss.Reason+")"))
 	} else if r.PacketLoss != nil {

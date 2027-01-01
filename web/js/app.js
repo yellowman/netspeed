@@ -2237,7 +2237,7 @@
                 else if (dc.connectionType === 'relay') elements.webrtcConnectionBadge.classList.add('relay');
             }
             const pathLabels = { 'host': 'Direct', 'srflx': 'STUN NAT', 'prflx': 'Peer reflexive', 'relay': 'TURN relay' };
-            if (elements.connectionPath) elements.connectionPath.textContent = pathLabels[dc.connectionType] || '-';
+            if (elements.connectionPath) elements.connectionPath.textContent = state.packetLoss?.path === 'direct-udp' ? 'Direct UDP' : pathLabels[dc.connectionType] || '-';
             if (elements.webrtcProtocol) elements.webrtcProtocol.textContent = dc.protocol?.toUpperCase() || 'UDP';
             if (elements.iceRtt) elements.iceRtt.textContent = dc.currentRoundTripTime ? `${dc.currentRoundTripTime.toFixed(1)} ms` : '-';
         }
@@ -2576,7 +2576,7 @@
                 'relay': 'TURN relay'
             };
             elements.connectionPath.textContent = state.packetLoss?.deliveryTransport === 'tcp'
-                ? 'TURN over TCP' : pathLabels[stats.connectionType] || '-';
+                ? 'TURN over TCP' : state.packetLoss?.path === 'direct-udp' ? 'Direct UDP' : pathLabels[stats.connectionType] || '-';
         }
 
         if (elements.webrtcProtocol) {

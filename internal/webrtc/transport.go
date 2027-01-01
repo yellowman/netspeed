@@ -3,10 +3,8 @@ package webrtc
 import (
 	"net"
 
-	"github.com/pion/ice/v4"
-	"github.com/pion/transport/v5"
-	"github.com/pion/transport/v5/stdnet"
 	pion "github.com/pion/webrtc/v4"
+	"github.com/yellowman/netspeed/internal/iceudp"
 )
 
 // peerConnection is the lifecycle surface Manager needs from Pion. Keeping the
@@ -44,30 +42,10 @@ var (
 	_ dataChannel           = (*pionDataChannel)(nil)
 )
 
-// Use standard sockets with just the already bound address. No interface
-// enumeration is needed, even on systems that deny routing socket access.
-type boundNetwork struct {
-	stdnet.Net
-	ip net.IP
-}
-
-func (n *boundNetwork) Interfaces() ([]*transport.Interface, error) {
-	iface := transport.NewInterface(net.Interface{Name: "embedded-turn", Flags: net.FlagUp})
-	iface.AddAddress(&net.IPAddr{IP: n.ip})
-	return []*transport.Interface{iface}, nil
-}
-
 type pionPeerConnectionFactory struct{ localIP net.IP }
 
 func (f pionPeerConnectionFactory) New(config pion.Configuration) (peerConnection, error) {
-	var settings pion.SettingEngine
-	if f.localIP != nil {
-		settings.SetNet(&boundNetwork{ip: f.localIP})
-		settings.SetIncludeLoopbackCandidate(f.localIP.IsLoopback())
-		settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
-	}
-	api := pion.NewAPI(pion.WithSettingEngine(settings))
-	pc, err := api.NewPeerConnection(config)
+	pc, err := iceudp.New(f.localIP, config)
 	if err != nil {
 		return nil, err
 	}

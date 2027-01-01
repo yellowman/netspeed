@@ -20,7 +20,7 @@ func TestAuthenticationMiddlewareProtectsServiceButNotHealth(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	for _, path := range []string{"/meta", "/__ping", "/__ws"} {
+	for _, path := range []string{"/meta", "/__ping", "/__ws", "/api/packet-test/cancel"} {
 		unauthorized := httptest.NewRecorder()
 		handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, path, nil))
 		if unauthorized.Code != http.StatusUnauthorized {

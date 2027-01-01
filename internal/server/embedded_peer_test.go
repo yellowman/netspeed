@@ -32,3 +32,24 @@ func TestEmbeddedPeerIP(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectPeerAddress(t *testing.T) {
+	cfg := config.Default()
+	cfg.EmbeddedTurnPort = "3478"
+	cfg.TurnServers = []string{"stun:127.0.0.1:3478", "turn:127.0.0.1:3478"}
+	for _, listen := range []string{":8080", "0.0.0.0:8080", "[::]:8080", "example.test:8080"} {
+		cfg.ListenAddr = listen
+		if got := packetPeerIP(cfg); got != nil {
+			t.Errorf("wildcard or hostname %s pinned to %v", listen, got)
+		}
+	}
+	cfg.ListenAddr = "192.0.2.2:8080"
+	if got := packetPeerIP(cfg); !got.Equal(net.ParseIP("192.0.2.2")) {
+		t.Errorf("wrong direct peer %v", got)
+	}
+	cfg.EmbeddedTurn = false
+	cfg.TurnServers = nil
+	if got := packetPeerIP(cfg); !got.Equal(net.ParseIP("192.0.2.2")) {
+		t.Errorf("direct-only peer %v", got)
+	}
+}

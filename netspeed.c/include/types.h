@@ -135,6 +135,8 @@ typedef struct {
     int ack_send_failures;
     rtt_stats_t rtt_stats_ms;
     double jitter_ms;
+    char path[16];
+    char fallback_reason[256];
     char test_id[96];
     bool unavailable;
     char reason[256];

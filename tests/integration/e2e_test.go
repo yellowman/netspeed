@@ -11,11 +11,18 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -39,6 +46,107 @@ func TestDaemonHTTPAndCLI(t *testing.T) {
 	verifyCLIResult(t, binaries.client, daemon.baseURL, "upload")
 }
 
+// Force fallback on loopback without teaching the clients a test-only mode.
+// The UDP forwarder accepts only the allocation's port and the daemon's
+// port. Filtering the SDP alone is insufficient: libjuice can discover a
+// direct peer-reflexive pair even with a relay-only local description.
+func withoutDirectCandidates(t *testing.T, base string) string {
+	t.Helper()
+	target, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	gate, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { gate.Close() })
+	address := gate.LocalAddr().(*net.UDPAddr).AddrPort()
+	candidate := regexp.MustCompile(`127[.]0[.]0[.]1 ([0-9]+) typ (relay|host)`)
+	// Both peers see the same closed port during the first negotiation.
+	// On fallback the relay and peer addresses become known from signaling.
+	var relay, daemon atomic.Uint32
+	rewrite := func(body io.ReadCloser, offer bool) (io.ReadCloser, int64, error) {
+		defer body.Close()
+		data, err := io.ReadAll(body)
+		if err != nil {
+			return nil, 0, err
+		}
+		data = candidate.ReplaceAllFunc(data, func(line []byte) []byte {
+			parts := candidate.FindSubmatch(line)
+			port, _ := strconv.ParseUint(string(parts[1]), 10, 16)
+			if offer && string(parts[2]) == "relay" {
+				relay.Store(uint32(port))
+			}
+			if !offer {
+				daemon.Store(uint32(port))
+			}
+			return fmt.Appendf(nil, "127.0.0.1 %d typ %s", address.Port(), parts[2])
+		})
+		return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+	}
+	go func() {
+		var b [65535]byte
+		for {
+			n, src, err := gate.ReadFromUDPAddrPort(b[:])
+			if err != nil {
+				return
+			}
+			a, d := uint16(relay.Load()), uint16(daemon.Load())
+			if a == 0 || d == 0 || src.Addr() != address.Addr() {
+				continue
+			}
+			var dest uint16
+			switch src.Port() {
+			case a:
+				dest = d
+			case d:
+				dest = a
+			default:
+				continue
+			}
+			if _, err := gate.WriteToUDPAddrPort(b[:n], netip.AddrPortFrom(address.Addr(), dest)); err != nil {
+				return
+			}
+		}
+	}()
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if r.Request.URL.Path == "/api/packet-test/offer" && r.StatusCode == http.StatusOK {
+			var err error
+			r.Body, r.ContentLength, err = rewrite(r.Body, false)
+			if err != nil {
+				return err
+			}
+			r.Header.Set("Content-Length", strconv.FormatInt(r.ContentLength, 10))
+		}
+		return nil
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/packet-test/offer" {
+			var err error
+			r.Body, r.ContentLength, err = rewrite(r.Body, true)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestDirectPacketLoss(t *testing.T) {
+	if os.Getenv("NETSPEED_E2E_TURN") != "1" {
+		t.Skip("set NETSPEED_E2E_TURN=1 to exercise live ICE")
+	}
+	root := repositoryRoot(t)
+	binaries := buildBinaries(t, root)
+	daemon := startDaemon(t, root, binaries.daemon, false)
+	testGoPacketPath(t, binaries.client, daemon, daemon.baseURL, "direct-udp")
+}
+
 func TestEmbeddedTURNPacketLoss(t *testing.T) {
 	if os.Getenv("NETSPEED_E2E_TURN") != "1" {
 		t.Skip("set NETSPEED_E2E_TURN=1 to run the real Pion/TURN interoperability test")
@@ -47,10 +155,15 @@ func TestEmbeddedTURNPacketLoss(t *testing.T) {
 	binaries := buildBinaries(t, root)
 	daemon := startDaemon(t, root, binaries.daemon, true)
 
+	testGoPacketPath(t, binaries.client, daemon, withoutDirectCandidates(t, daemon.baseURL), "turn-udp")
+}
+
+func testGoPacketPath(t *testing.T, client string, daemon *daemonProcess, base, path string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, binaries.client,
-		"--server", daemon.baseURL,
+	command := exec.CommandContext(ctx, client,
+		"--server", base,
 		"--quick",
 		"--download-only",
 		"--json",
@@ -67,12 +180,14 @@ func TestEmbeddedTURNPacketLoss(t *testing.T) {
 	}
 	var result struct {
 		PacketLoss *struct {
-			Sent                 int  `json:"sent"`
-			Received             int  `json:"received"`
-			ForwardReceived      int  `json:"forwardReceived"`
-			AcknowledgementsSent int  `json:"acknowledgementsSent"`
-			FrameSizeBytes       int  `json:"frameSizeBytes"`
-			Unavailable          bool `json:"unavailable"`
+			Path                 string `json:"path"`
+			FallbackReason       string `json:"fallbackReason"`
+			Sent                 int    `json:"sent"`
+			Received             int    `json:"received"`
+			ForwardReceived      int    `json:"forwardReceived"`
+			AcknowledgementsSent int    `json:"acknowledgementsSent"`
+			FrameSizeBytes       int    `json:"frameSizeBytes"`
+			Unavailable          bool   `json:"unavailable"`
 		} `json:"packetLoss"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
@@ -82,6 +197,9 @@ func TestEmbeddedTURNPacketLoss(t *testing.T) {
 		t.Fatalf("packet-loss result is unavailable: %s", output)
 	}
 	loss := result.PacketLoss
+	if loss.Path != path || (loss.FallbackReason != "") != (path == "turn-udp") {
+		t.Fatalf("wanted %s, got %+v", path, loss)
+	}
 	if loss.FrameSizeBytes != 1200 || loss.Received <= 0 || loss.Received > loss.AcknowledgementsSent ||
 		loss.AcknowledgementsSent > loss.ForwardReceived || loss.ForwardReceived > loss.Sent {
 		t.Fatalf("unexpected packet-loss counters: %s", output)
@@ -107,7 +225,7 @@ func TestCClientEmbeddedTURNPacketLoss(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, cClient,
-		"--server", daemon.baseURL,
+		"--server", withoutDirectCandidates(t, daemon.baseURL),
 		"--quick",
 		"--download-only",
 		"--json",
@@ -128,6 +246,8 @@ func TestCClientEmbeddedTURNPacketLoss(t *testing.T) {
 			PacketLossFrameVersion     int `json:"packetLossFrameVersion"`
 		} `json:"meta"`
 		PacketLoss *struct {
+			Path                              string   `json:"path"`
+			FallbackReason                    string   `json:"fallbackReason"`
 			Sent                              int      `json:"sent"`
 			Received                          int      `json:"received"`
 			ForwardSent                       int      `json:"forwardSent"`
@@ -149,6 +269,9 @@ func TestCClientEmbeddedTURNPacketLoss(t *testing.T) {
 	packet := result.PacketLoss
 	if packet == nil || packet.Unavailable {
 		t.Fatalf("C packet-loss result is unavailable: %s", output)
+	}
+	if packet.Path != "turn-udp" || packet.FallbackReason == "" {
+		t.Fatalf("expected C relay fallback, got %+v", packet)
 	}
 	if packet.Sent <= 0 || packet.ForwardSent != packet.Sent || packet.FrameSizeBytes != 1200 {
 		t.Fatalf("unexpected C packet counters: %s", output)
@@ -217,6 +340,7 @@ func startDaemon(t *testing.T, root, binary string, embeddedTURN bool) *daemonPr
 		args = append(args,
 			"--embedded-turn-addr", "127.0.0.1:0",
 			"--embedded-turn-max-mbps", "1000",
+			"--max-client-webrtc-sessions", "1",
 		)
 	} else {
 		args = append(args, "--embedded-turn=false")

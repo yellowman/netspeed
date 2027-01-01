@@ -457,14 +457,29 @@ The client opens an unordered WebRTC data channel with `maxRetransmits: 0` and
 sends exact 1,200-byte SCTP user messages. The daemon acknowledges each unique,
 valid probe once. Duplicate probes are counted but not acknowledged again.
 
-The packet test uses TURN relay candidates in the current implementation.
+Browser, Go and C NetSpeed clients attempt direct UDP without a relay.
+Only a failed setup may trigger TURN/UDP and then, when supported,
+TURN/TCP. Clients verify the selected ICE candidate type and protocol.
+`packetLoss.path` identifies `direct-udp`, `turn-udp` or `turn-tcp`.
+A failed negotiation with a test ID is released by posting
+`{"testId":"..."}` to `/api/packet-test/cancel`. Cancellation is
+owner-scoped and idempotent (204). No measurement is published for a
+canceled negotiation. A started probe sequence and its daemon counters
+belong to one path. Loss, timeout or invalid counters cannot trigger
+another measurement on a different path.
+
+The packet stage runs after the transfers on a separate flow. The counts
+describe application message delivery. TCP retransmissions, loaded echo
+RTT and the WebRTC result can differ even at the same pair of hosts.
+
+
 Session ownership, disconnect recovery, and teardown are defined by
 [`WEBRTC_LIFECYCLE.md`](WEBRTC_LIFECYCLE.md). Public-service limits and TURN
 hardening are defined by
 [`SERVICE_HARDENING.md`](SERVICE_HARDENING.md).
 
-When the optional browser TURN/TCP fallback is used, the same frames and
-daemon counters verify application delivery. The browser records the first
+When TURN/TCP is used, the same frames and daemon counters verify
+application delivery. All clients leave loss percentages null. The browser records the first
 UDP gathering outcome and the separate TCP outcome. It sets
 `packetLoss.deliveryTransport` to `tcp`, marks loss unavailable and leaves
 all loss percentages and the loss pattern null. TCP retransmissions on the

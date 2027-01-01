@@ -12,6 +12,7 @@ import (
 
 	pion "github.com/pion/webrtc/v4"
 
+	"github.com/yellowman/netspeed/internal/iceudp"
 	"github.com/yellowman/netspeed/internal/protocol"
 )
 
@@ -1004,10 +1005,7 @@ func TestCompletePacketLossSessionRequiresCreatingClient(t *testing.T) {
 func TestEmbeddedPeerAnswer(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.LocalIP = net.ParseIP("127.0.0.1")
-	var settings pion.SettingEngine
-	settings.SetNet(&boundNetwork{ip: cfg.LocalIP})
-	settings.SetIncludeLoopbackCandidate(true)
-	caller, err := pion.NewAPI(pion.WithSettingEngine(settings)).NewPeerConnection(pion.Configuration{})
+	caller, err := iceudp.New(cfg.LocalIP, pion.Configuration{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -80,12 +80,13 @@ func TestLoadActivityWaitEnds(t *testing.T) {
 	})
 }
 
-func TestContainsTURNURL(t *testing.T) {
-	if containsTURNURL([]string{"stun:stun.example.test:3478", "stuns:stun.example.test:5349"}) {
-		t.Fatal("STUN-only list was classified as TURN")
-	}
-	if !containsTURNURL([]string{"stun:stun.example.test:3478", " TuRn:relay.example.test:3478?transport=udp "}) {
-		t.Fatal("TURN URL was not detected")
+func TestTurnPaths(t *testing.T) {
+	udp, tcp := turnPaths(&turnCredentials{
+		Servers:     []string{"stun:stun.example.test:3478", "stuns:stun.example.test:5349", " TuRn:relay.example.test:3478?transport=udp ", "turns:relay.example.test:5349?transport=tcp"},
+		TCPFallback: "turn:relay.example.test:3478?transport=tcp",
+	})
+	if len(udp) != 1 || udp[0] != "TuRn:relay.example.test:3478?transport=udp" || len(tcp) != 2 || tcp[0] != "turns:relay.example.test:5349?transport=tcp" || tcp[1] != "turn:relay.example.test:3478?transport=tcp" {
+		t.Fatalf("unexpected relay paths: UDP %v TCP %v", udp, tcp)
 	}
 }
 
