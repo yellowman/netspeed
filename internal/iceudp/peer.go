@@ -49,6 +49,9 @@ func (n *boundNetwork) Interfaces() ([]*transport.Interface, error) {
 // New uses the bound address when known. Otherwise ICE gathers host addresses.
 func New(ip net.IP, config pion.Configuration) (*pion.PeerConnection, error) {
 	var settings pion.SettingEngine
+	// Trade the SCTP INIT exchange for SDP parameters when both peers
+	// support SNAP. Ordinary SCTP remains available for all other peers.
+	settings.EnableSctpSnap(true)
 	settings.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4, pion.NetworkTypeUDP6})
 	if ip != nil {
 		settings.SetNet(&boundNetwork{ip: ip})
@@ -56,4 +59,16 @@ func New(ip net.IP, config pion.Configuration) (*pion.PeerConnection, error) {
 		settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	}
 	return pion.NewAPI(pion.WithSettingEngine(settings)).NewPeerConnection(config)
+}
+
+// PacketChannel uses one unordered stream with no retransmissions. When
+// the signaling exchange reserves stream 0, neither endpoint needs DCEP.
+func PacketChannel(pc *pion.PeerConnection, negotiated bool) (*pion.DataChannel, error) {
+	ordered, zero := false, uint16(0)
+	options := pion.DataChannelInit{Ordered: &ordered, MaxRetransmits: &zero}
+	if negotiated {
+		id := uint16(0)
+		options.Negotiated, options.ID = &negotiated, &id
+	}
+	return pc.CreateDataChannel("packet-loss", &options)
 }

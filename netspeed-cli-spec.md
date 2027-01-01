@@ -1210,6 +1210,10 @@ The daemon owns the answering peer and authoritative forward-path counters.
 
 ### 14.1 common client sequence
 
+If the daemon advertises `packetLossNegotiated` in `/meta`, both clients
+use stream 0 on direct UDP and require `negotiated: true` in the offer
+and answer. Older servers and relay attempts use in-band channel setup.
+
 Both command-line clients:
 
 1. try a direct UDP connection without fetching credentials;

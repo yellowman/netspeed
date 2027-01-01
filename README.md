@@ -417,6 +417,9 @@ build without it or `--no-packet-loss` to skip the stage on either CLI.
    through ICE. A client behind NAT can open the mapping from inside. No
    relay credentials or allocations are needed. Allow the daemon's UDP
    ephemeral ports for this path. An HTTP proxy only carries signaling.
+   New clients and daemons agree on stream 0 during setup, so they can
+   start probing as soon as SCTP connects. Older peers use the usual
+   in-band channel open.
 2. **TURN over UDP** is tried if direct setup fails. Only then do clients
    request short-lived credentials from `/api/turn/credentials`. A false
    `turnRelayConfigured` in `/meta` skips this fallback. Direct testing still

@@ -132,6 +132,10 @@ func (connection *fakePeerConnection) OnICEConnectionStateChange(handler func(pi
 	connection.mu.Unlock()
 }
 
+func (connection *fakePeerConnection) CreatePacketChannel() (dataChannel, error) {
+	return &fakeDataChannel{label: "packet-loss"}, nil
+}
+
 func (connection *fakePeerConnection) OnDataChannel(handler func(dataChannel)) {
 	connection.mu.Lock()
 	connection.onData = handler
@@ -1095,5 +1099,91 @@ func TestReportCannotSplitProbeAndAcknowledgement(t *testing.T) {
 		if got, _, _ := session.GetStats(); got != 1 {
 			t.Fatalf("late probe changed final snapshot: %d", got)
 		}
+	}
+}
+
+// Send the very first frame from OnOpen. Negotiated channels have no
+// remote DCEP event, so the server must have installed its handler already.
+func TestNegotiatedFirstProbe(t *testing.T) {
+	for _, snap := range []bool{true, false} {
+		name := "ordinary SCTP"
+		if snap {
+			name = "SCTP with SNAP"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.LocalIP = net.IPv4(127, 0, 0, 1)
+			manager := NewManager(cfg)
+			defer manager.Shutdown()
+			caller, err := iceudp.New(cfg.LocalIP, pion.Configuration{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer caller.Close()
+			dc, err := iceudp.PacketChannel(caller, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !dc.Negotiated() || dc.ID() == nil || *dc.ID() != 0 || dc.Ordered() ||
+				dc.MaxRetransmits() == nil || *dc.MaxRetransmits() != 0 {
+				t.Fatal("incorrect negotiated stream or reliability")
+			}
+			done := make(chan error, 1)
+			dc.OnMessage(func(msg pion.DataChannelMessage) {
+				frame, err := protocol.DecodePacketFrame(msg.Data)
+				if err == nil && (!frame.Acknowledgement || frame.Sequence != 7) {
+					err = errors.New("wrong first echo")
+				}
+				done <- err
+			})
+			dc.OnOpen(func() {
+				if err := dc.Send(protocol.EncodeProbeFrame(7, time.Now().UnixMilli())); err != nil {
+					done <- err
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			gathered := pion.GatheringCompletePromise(caller)
+			offer, err := caller.CreateOffer(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = caller.SetLocalDescription(offer); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-gathered:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			sdp := caller.LocalDescription().SDP
+			if !snap {
+				// Simulate a peer that omits the optional SCTP handshake.
+				before, attr, found := strings.Cut(sdp, "a=sctp-init:")
+				if !found {
+					t.Fatal("missing SNAP in offer")
+				}
+				_, after, _ := strings.Cut(attr, "\r\n")
+				sdp = before + after
+			}
+			answer, _, err := manager.HandleOfferForClient(ctx, sdp, "loss-exact-v1", "test", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(answer, "a=sctp-init:") != snap {
+				t.Fatal("SCTP setup did not match peer support")
+			}
+			if err = caller.SetRemoteDescription(pion.SessionDescription{Type: pion.SDPTypeAnswer, SDP: answer}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err = <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("missing first echo")
+			}
+		})
 	}
 }

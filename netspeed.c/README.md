@@ -9,7 +9,9 @@ The canonical feature and qualification matrix is
 [`../C_CLIENT_PARITY.md`](../C_CLIENT_PARITY.md). The wire and statistical
 contract is [`../MEASUREMENT_PROTOCOL_V2.md`](../MEASUREMENT_PROTOCOL_V2.md).
 
-The NetSpeed packet stage starts with direct UDP. If setup fails it can
+The NetSpeed packet stage starts with direct UDP. When the daemon supports
+it, both peers reserve stream 0 to skip an extra channel setup exchange.
+If setup fails the client can
 obtain credentials and use TURN/UDP. With a libnice backend, TURN/TCP can
 check connectivity with eight probes and leaves all loss percentages null. The pinned libjuice
 backend only supports UDP. See `packetLoss.path` and `fallbackReason` in

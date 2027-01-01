@@ -1047,6 +1047,13 @@ static void *window_worker_main(void *opaque)
     return NULL;
 }
 
+/* The window owner may still be waking up at stop_at. Do not let a
+ * probe refused at that boundary replace a real overlap failure. */
+static bool probe_window_closed(const window_control_t *control)
+{
+    return atomic_load(&control->stop) || timing_monotonic_ms() >= control->stop_at;
+}
+
 static void *loaded_probe_main(void *opaque)
 {
     loaded_probe_task_t *task = opaque;
@@ -1059,14 +1066,14 @@ static void *loaded_probe_main(void *opaque)
     http_session_set_cancel(session, &task->control->stop);
     int max_attempts = task->count * 5;
     for (int attempt = 0; attempt < max_attempts && task->sample_count < task->count; attempt++) {
-        if (atomic_load(&task->control->stop) || task->test->aborted) {
+        if (probe_window_closed(task->control) || task->test->aborted) {
             break;
         }
         latency_sample_t sample;
         int error = measure_latency_with_session(task->test, session, task->condition,
                                                  attempt, &sample, task);
         if (error != ERR_OK) {
-            if (atomic_load(&task->control->stop))
+            if (probe_window_closed(task->control))
                 break;
             copy_error(task->test, task->error_message, sizeof(task->error_message));
             continue;
@@ -1388,6 +1395,7 @@ int speedtest_packet_loss(speedtest_t *test)
         .no_turn = test->results.meta.turn_relay_unconfigured,
         .http = &test->http,
         .server_frame_version = test->results.meta.packet_loss_frame_version,
+        .server_negotiated = test->results.meta.packet_loss_negotiated,
         .deadline = test->deadline,
         .aborted = &test->aborted,
         .progress = test->on_progress,

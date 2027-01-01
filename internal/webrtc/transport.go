@@ -14,6 +14,7 @@ type peerConnection interface {
 	OnConnectionStateChange(func(pion.PeerConnectionState))
 	OnICEConnectionStateChange(func(pion.ICEConnectionState))
 	OnDataChannel(func(dataChannel))
+	CreatePacketChannel() (dataChannel, error)
 	SetRemoteDescription(pion.SessionDescription) error
 	CreateAnswer() (pion.SessionDescription, error)
 	SetLocalDescription(pion.SessionDescription) error
@@ -63,6 +64,14 @@ func (p *pionPeerConnection) OnConnectionStateChange(handler func(pion.PeerConne
 
 func (p *pionPeerConnection) OnICEConnectionStateChange(handler func(pion.ICEConnectionState)) {
 	p.pc.OnICEConnectionStateChange(handler)
+}
+
+func (p *pionPeerConnection) CreatePacketChannel() (dataChannel, error) {
+	dc, err := iceudp.PacketChannel(p.pc, true)
+	if err != nil {
+		return nil, err
+	}
+	return &pionDataChannel{dc: dc}, nil
 }
 
 func (p *pionPeerConnection) OnDataChannel(handler func(dataChannel)) {

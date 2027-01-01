@@ -588,7 +588,7 @@ static void cancel_test(const packet_loss_config_t *config, const char *id)
     json_writer_free(&writer);
 }
 
-static char *exchange_offer(const packet_loss_config_t *config, const char *sdp,
+static char *exchange_offer(const packet_loss_config_t *config, const char *sdp, bool negotiated,
                             char *test_id, size_t test_id_len,
                             char *error, size_t error_len)
 {
@@ -598,6 +598,7 @@ static char *exchange_offer(const packet_loss_config_t *config, const char *sdp,
     json_kv_string(&writer, "sdp", sdp);
     json_kv_string(&writer, "type", "offer");
     json_kv_string(&writer, "testProfile", "loss-exact-v1");
+    if (negotiated) json_kv_bool(&writer, "negotiated", true);
     json_end_object(&writer);
 
     http_session_t session;
@@ -619,8 +620,11 @@ static char *exchange_offer(const packet_loss_config_t *config, const char *sdp,
         if (!answer_sdp || !type || strcmp(type, "answer") != 0 || !id) {
             snprintf(error, error_len, "signaling response was incomplete");
         } else {
-            answer = strdup(answer_sdp);
             snprintf(test_id, test_id_len, "%s", id);
+            if (json_get_bool(root, "negotiated", false) != negotiated)
+                snprintf(error, error_len, "server did not confirm packet channel mode");
+            else
+                answer = strdup(answer_sdp);
         }
         json_free(root);
     }
@@ -780,6 +784,11 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
     channel_init.reliability.unordered = true;
     channel_init.reliability.unreliable = true;
     channel_init.reliability.maxRetransmits = 0;
+    if (!relay && config->server_negotiated) {
+        channel_init.negotiated = true;
+        channel_init.manualStream = true;
+        channel_init.stream = 0;
+    }
     rtc.dc = rtcCreateDataChannelEx(rtc.pc, "packet-loss", &channel_init);
     if (rtc.dc < 0) {
         rtcDeletePeerConnection(rtc.pc);
@@ -810,7 +819,8 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
         snprintf(reason, sizeof(reason), "%s", tcp ? "No TURN/TCP candidate from this ICE backend" : "ICE gathering produced no TURN relay candidate");
         goto unavailable_cleanup;
     }
-    char *answer = exchange_offer(config, offer, test_id, sizeof(test_id), error, error_len);
+    char *answer = exchange_offer(config, offer, channel_init.negotiated, test_id,
+                                  sizeof(test_id), error, error_len);
     free(offer);
     if (!answer) {
         can_fallback = false;

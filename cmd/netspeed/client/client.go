@@ -105,6 +105,7 @@ type Client struct {
 	transferClient                  *http.Client
 	maxTransferBytes                int64
 	uploadReceiptVersion            int
+	packetLossNegotiated            bool
 	packetLossFrameVersion          int
 	turnRelayConfigured             *bool
 	maxConcurrentTransfersPerClient int
@@ -196,6 +197,7 @@ func (c *Client) Run(ctx context.Context) (*Results, error) {
 	}
 	c.uploadReceiptVersion = meta.UploadReceiptVersion
 	c.packetLossFrameVersion = meta.PacketLossFrameVersion
+	c.packetLossNegotiated = meta.PacketLossNegotiated
 	c.turnRelayConfigured = meta.TurnRelayConfigured
 	if meta.MeasurementProtocolVersion < protocol.MeasurementProtocolVersion {
 		return nil, fmt.Errorf("server measurement protocol %d is too old; need version %d",

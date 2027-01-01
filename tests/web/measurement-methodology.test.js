@@ -28,6 +28,18 @@ async function testExactPacketFrames() {
         recvAtUnixMilli: 1_700_000_000_125
     });
 
+    // Verify the padding independently for every rotation and a large
+    // sequence. A pair of inverse encoder/decoder bugs must not pass.
+    for (const seq of [...Array(256).keys(), 0xffffffff]) {
+        const bytes = hooks.encodePacketFrame(seq, 0);
+        for (let i = 32; i < 1200; i++) assert.equal(bytes[i], (seq + 31 * i) & 255);
+        assert.equal(hooks.decodePacketFrame(bytes).sequence, seq);
+    }
+    for (const index of [32, 33, 34, 35, 1198]) {
+        const damaged = acknowledgement.slice();
+        damaged[index] ^= 1;
+        assert.throws(() => hooks.decodePacketFrame(damaged), new RegExp('byte ' + index + '$'));
+    }
     const corrupt = acknowledgement.slice();
     corrupt[1199] ^= 0xff;
     assert.throws(() => hooks.decodePacketFrame(corrupt), /Corrupt packet-loss padding/);

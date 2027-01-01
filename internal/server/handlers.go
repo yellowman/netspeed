@@ -61,6 +61,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	clientMeta.MeasurementProtocolVersion = protocol.MeasurementProtocolVersion
 	clientMeta.UploadReceiptVersion = protocol.UploadReceiptVersion
 	clientMeta.PacketLossFrameVersion = protocol.PacketLossFrameVersion
+	clientMeta.PacketLossNegotiated = s.webrtcManager != nil
 	clientMeta.MeasurementCapabilities = advertisedMeasurementCapabilities()
 	clientMeta.TurnRelayConfigured = s.cfg.TurnSecret != "" && s.hasTURNServer()
 
@@ -525,6 +526,7 @@ func (s *Server) handleTurnCredentials(w http.ResponseWriter, r *http.Request) {
 
 // PacketTestOfferRequest is the request body for /api/packet-test/offer.
 type PacketTestOfferRequest struct {
+	Negotiated  bool   `json:"negotiated,omitempty"`
 	SDP         string `json:"sdp"`
 	Type        string `json:"type"`
 	TestProfile string `json:"testProfile,omitempty"`
@@ -532,9 +534,10 @@ type PacketTestOfferRequest struct {
 
 // PacketTestOfferResponse is the response for /api/packet-test/offer.
 type PacketTestOfferResponse struct {
-	SDP    string `json:"sdp"`
-	Type   string `json:"type"`
-	TestID string `json:"testId"`
+	Negotiated bool   `json:"negotiated,omitempty"`
+	SDP        string `json:"sdp"`
+	Type       string `json:"type"`
+	TestID     string `json:"testId"`
 }
 
 // handlePacketTestOffer handles POST /api/packet-test/offer.
@@ -569,7 +572,7 @@ func (s *Server) handlePacketTestOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	answerSDP, testID, err := s.webrtcManager.HandleOfferForClient(r.Context(), request.SDP, request.TestProfile, clientKey)
+	answerSDP, testID, err := s.webrtcManager.HandleOfferForClient(r.Context(), request.SDP, request.TestProfile, clientKey, request.Negotiated)
 	if err != nil {
 		switch {
 		case errors.Is(err, webrtc.ErrClientSessionCapacity):
@@ -588,7 +591,7 @@ func (s *Server) handlePacketTestOffer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.metrics.webrtcOffers.Add(1)
-	response := PacketTestOfferResponse{SDP: answerSDP, Type: "answer", TestID: testID}
+	response := PacketTestOfferResponse{Negotiated: request.Negotiated, SDP: answerSDP, Type: "answer", TestID: testID}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

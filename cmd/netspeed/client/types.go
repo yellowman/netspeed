@@ -27,6 +27,7 @@ type Meta struct {
 	MaxConcurrentTransfersPerClient int                           `json:"maxConcurrentTransfersPerClient,omitempty"`
 	MeasurementProtocolVersion      int                           `json:"measurementProtocolVersion,omitempty"`
 	UploadReceiptVersion            int                           `json:"uploadReceiptVersion,omitempty"`
+	PacketLossNegotiated            bool                          `json:"packetLossNegotiated,omitempty"`
 	PacketLossFrameVersion          int                           `json:"packetLossFrameVersion,omitempty"`
 	TurnRelayConfigured             *bool                         `json:"turnRelayConfigured,omitempty"`
 	MeasurementCapabilities         *measurementhttp.Capabilities `json:"measurementCapabilities,omitempty"`

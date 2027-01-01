@@ -783,6 +783,7 @@ static void write_meta(json_writer_t *w, const meta_t *meta)
     json_kv_int(w, "measurementProtocolVersion", meta->measurement_protocol_version);
     json_kv_int(w, "uploadReceiptVersion", meta->upload_receipt_version);
     json_kv_int(w, "packetLossFrameVersion", meta->packet_loss_frame_version);
+    if (meta->packet_loss_negotiated) json_kv_bool(w, "packetLossNegotiated", true);
     if (meta->turn_relay_unconfigured) json_kv_bool(w, "turnRelayConfigured", false);
     if (meta->measurement_capabilities.present) {
         json_key(w, "measurementCapabilities");
@@ -1137,6 +1138,7 @@ int meta_from_json(const char *json_string, meta_t *meta)
     meta->measurement_protocol_version = json_get_int(root, "measurementProtocolVersion", 0);
     meta->upload_receipt_version = json_get_int(root, "uploadReceiptVersion", 0);
     meta->packet_loss_frame_version = json_get_int(root, "packetLossFrameVersion", 0);
+    meta->packet_loss_negotiated = json_get_bool(root, "packetLossNegotiated", false);
     /* Older daemons have no hint. Keep querying credentials in that case. */
     meta->turn_relay_unconfigured = !json_get_bool(root, "turnRelayConfigured", true);
     int capability_status = parse_measurement_capabilities(

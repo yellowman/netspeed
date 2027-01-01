@@ -942,6 +942,13 @@ const pc = new RTCPeerConnection({
 
 `testId` is an opaque id you can use in logs/metrics.
 
+When WebRTC is enabled, `/meta` advertises `packetLossNegotiated: true`.
+An optional `negotiated: true` in the offer JSON reserves stream 0 for
+`packet-loss`. The daemon creates and attaches that unordered, zero-retry
+channel before setting the remote description and confirms
+`negotiated: true` in the answer. If omitted, the client opens the
+channel in band. Both modes use the same session and report lifecycle.
+
 #### server behavior (using e.g. pion/webrtc)
 
 1. authenticate, rate-limit, bound the JSON body, and validate `type == "offer"`.

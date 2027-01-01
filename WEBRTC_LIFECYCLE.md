@@ -104,6 +104,10 @@ the session still in `disconnected` state before it can claim closure.
 ## 5. data-channel ownership
 
 The daemon accepts one channel named `packet-loss` per session.
+For a negotiated offer the daemon creates stream 0 and installs its
+receiver before applying the remote SDP, so the first probe can follow
+SCTP setup immediately. For in-band offers the peer's channel arrives
+through `OnDataChannel`. Both paths use the same ownership checks.
 
 - unexpected channel labels are closed immediately;
 - duplicate or late `packet-loss` channels are closed immediately;

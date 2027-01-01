@@ -484,13 +484,13 @@ func (manager *Manager) registerSession(session *Session) error {
 // HandleOffer processes an SDP offer without a per-client identity. Server
 // Callers should use HandleOfferForClient so per-client ceilings apply.
 func (manager *Manager) HandleOffer(ctx context.Context, offerSDP string, testProfile string) (answerSDP string, testID string, err error) {
-	return manager.HandleOfferForClient(ctx, offerSDP, testProfile, "")
+	return manager.HandleOfferForClient(ctx, offerSDP, testProfile, "", false)
 }
 
 // HandleOfferForClient processes an SDP offer and attributes the resulting
 // active session to clientKey for admission control. Negotiation is cancellable
 // by the request or manager shutdown; an established session remains manager-owned.
-func (manager *Manager) HandleOfferForClient(ctx context.Context, offerSDP string, testProfile string, clientKey string) (answerSDP string, testID string, err error) {
+func (manager *Manager) HandleOfferForClient(ctx context.Context, offerSDP string, testProfile string, clientKey string, negotiated bool) (answerSDP string, testID string, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -545,6 +545,19 @@ func (manager *Manager) HandleOfferForClient(ctx context.Context, offerSDP strin
 		return "", "", err
 	}
 
+	// Attach the negotiated receiver before the description can start
+	// transport callbacks. The first probe may immediately follow SCTP.
+	if negotiated {
+		channel, err := connection.CreatePacketChannel()
+		if err != nil {
+			return "", "", fmt.Errorf("create negotiated packet channel: %w", err)
+		}
+		if !session.attachDataChannel(channel) {
+			_ = channel.Close()
+			return "", "", ErrSessionClosed
+		}
+		manager.setupPacketLossChannel(session, channel)
+	}
 	offer := pion.SessionDescription{
 		Type: pion.SDPTypeOffer,
 		SDP:  offerSDP,

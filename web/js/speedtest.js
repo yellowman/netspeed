@@ -2280,6 +2280,12 @@ const SpeedTest = (function() {
         return view.getUint32(offset, false) * 0x100000000 + view.getUint32(offset + 4, false);
     }
 
+    // Padding repeats every 256 bytes. Since 31 * 223 = 1 mod 256,
+    // sequence n shifts the same byte pattern forward by 223*n places.
+    const paddingCycle = Uint8Array.from({ length: PACKET_FRAME_SIZE + 255 }, (_, i) => (31 * i) & 255);
+    const paddingView = new DataView(paddingCycle.buffer);
+    function paddingOffset(sequence) { return (sequence * 223) & 255; }
+
     function encodePacketFrame(sequence, sentAtUnixMilli, acknowledgement = false, recvAtUnixMilli = 0) {
         const frame = new Uint8Array(PACKET_FRAME_SIZE);
         frame.set(PACKET_FRAME_MAGIC, 0);
@@ -2291,9 +2297,9 @@ const SpeedTest = (function() {
         writeUint64(view, 12, sentAtUnixMilli);
         writeUint64(view, 20, recvAtUnixMilli);
         view.setUint32(28, PACKET_FRAME_SIZE, false);
-        for (let index = PACKET_FRAME_HEADER_SIZE; index < frame.byteLength; index++) {
-            frame[index] = (sequence + index * 31) & 0xff;
-        }
+        const offset = paddingOffset(sequence);
+        frame.set(paddingCycle.subarray(offset + PACKET_FRAME_HEADER_SIZE, offset + PACKET_FRAME_SIZE),
+            PACKET_FRAME_HEADER_SIZE);
         return frame;
     }
 
@@ -2315,8 +2321,10 @@ const SpeedTest = (function() {
         if (view.getUint16(6, false) !== PACKET_FRAME_HEADER_SIZE) throw new Error('Invalid packet-loss header size');
         if (view.getUint32(28, false) !== PACKET_FRAME_SIZE) throw new Error('Invalid declared packet-loss frame size');
         const sequence = view.getUint32(8, false);
-        for (let index = PACKET_FRAME_HEADER_SIZE; index < frame.byteLength; index++) {
-            if (frame[index] !== ((sequence + index * 31) & 0xff)) {
+        const offset = paddingOffset(sequence);
+        for (let index = PACKET_FRAME_HEADER_SIZE; index < frame.byteLength; index += 4) {
+            if (view.getUint32(index) !== paddingView.getUint32(offset + index)) {
+                while (frame[index] === paddingCycle[offset + index]) index++;
                 throw new Error(`Corrupt packet-loss padding at byte ${index}`);
             }
         }
@@ -2544,9 +2552,12 @@ const SpeedTest = (function() {
     async function gatherDirect(signal, evidence) {
         const start = performance.now();
         const pc = new RTCPeerConnection({ iceServers: [], iceTransportPolicy: 'all' });
+        const negotiated = results.meta?.packetLossNegotiated === true;
         let timer, abort;
         try {
-            const dc = pc.createDataChannel('packet-loss', { ordered: false, maxRetransmits: 0 });
+            const options = { ordered: false, maxRetransmits: 0 };
+            if (negotiated) Object.assign(options, { negotiated: true, id: 0 });
+            const dc = pc.createDataChannel('packet-loss', options);
             dc.binaryType = 'arraybuffer';
             await pc.setLocalDescription(await pc.createOffer());
             const offer = await new Promise((resolve, reject) => {
@@ -2564,7 +2575,7 @@ const SpeedTest = (function() {
                 timer = setTimeout(() => check(true), 1500);
                 check();
             });
-            return { pc, dc, offer };
+            return { pc, dc, offer, negotiated };
         } catch (e) {
             pc.close();
             throw e;
@@ -2588,7 +2599,7 @@ const SpeedTest = (function() {
         finally { clearTimeout(timer); }
     }
 
-    async function connectPacketPath({ pc, dc, offer }, signal, path) {
+    async function connectPacketPath({ pc, dc, offer, negotiated = false }, signal, path) {
         let testId;
         try {
             const offerResponse = await fetch(apiURL('/api/packet-test/offer'), requestOptions({
@@ -2599,7 +2610,8 @@ const SpeedTest = (function() {
                 body: JSON.stringify({
                     sdp: offer.sdp,
                     type: offer.type,
-                    testProfile: 'loss-exact-v1'
+                    testProfile: 'loss-exact-v1',
+                    negotiated: negotiated || undefined
                 })
             }));
             if (!offerResponse.ok) throw new Error(`Packet test offer failed: HTTP ${offerResponse.status}`);
@@ -2608,6 +2620,9 @@ const SpeedTest = (function() {
             const answer = await readJSONBody(offerResponse, MAX_SIGNALING_BODY_BYTES);
             testId = answer.testId;
             if (!testId || !answer.sdp || answer.type !== 'answer') throw new Error('Packet test offer returned an invalid answer');
+            if ((answer.negotiated === true) !== negotiated) {
+                throw new Error('Server did not confirm packet channel mode');
+            }
             await pc.setRemoteDescription({ sdp: answer.sdp, type: answer.type });
             await waitForPacketChannel(pc, dc, signal, path === 'direct-udp' ? 3000 : 6000);
             return { pc, dc, testId, name: path };
@@ -2703,17 +2718,22 @@ const SpeedTest = (function() {
                     pump();
                 }, Math.max(0, Math.ceil(due - now)));
             }
-            function pump() {
+            function pump(advanced = false) {
                 try {
                     for (let batch = 0; sent < count; batch++) {
                         if (signal?.aborted) return abort();
                         if (dc.readyState !== 'open') throw new Error('Packet channel closed during measurement');
                         const now = performance.now();
                         if (now < next) return schedule(next, now);
-                        // The local queue can fill before the first echo.
-                        // Pause on the transport signal independently of RTT.
-                        if (dc.bufferedAmount >= highWater) {
-                            if (dc.bufferedAmount >= bufferLimit || (drainBy !== null && now >= drainBy)) {
+                        // Chrome can deliver validated replies before it posts
+                        // the corresponding bufferedamountlow event. While
+                        // blocked, a new high sequence can release one due
+                        // send. Keep one frame free below the hard stop.
+                        const buffered = dc.bufferedAmount;
+                        const credit = advanced && batch === 0 && drainBy !== null && now < drainBy &&
+                            buffered < bufferLimit - PACKET_FRAME_SIZE;
+                        if (buffered >= highWater && !credit) {
+                            if (buffered >= bufferLimit || (drainBy !== null && now >= drainBy)) {
                                 state.backlog = true;
                                 throw new Error('Packet sender backlog did not drain');
                             }
@@ -2760,7 +2780,8 @@ const SpeedTest = (function() {
                 }
             }
             dc.bufferedAmountLowThreshold = highWater - 1;
-            state.notify = dc.onbufferedamountlow = pump;
+            state.notify = pump;
+            dc.onbufferedamountlow = () => pump();
             dc.onclose = dc.onerror = () => finish(new Error('Packet channel closed during measurement'));
             signal?.addEventListener('abort', abort, { once: true });
             pump();
@@ -2844,13 +2865,14 @@ const SpeedTest = (function() {
                     acknowledgements.set(frame.sequence, frame);
                     const rtt = performance.now() - sendTimes.get(frame.sequence);
                     if (Number.isFinite(rtt) && rtt > 0 && rtt < 30000) rttSamples.push(rtt);
-                    if (frame.sequence >= state.through) {
+                    const advanced = frame.sequence >= state.through;
+                    if (advanced) {
                         state.through = frame.sequence + 1;
                         state.advanced = performance.now();
                         state.baseline = Math.min(state.baseline, rtt);
                         state.latest = rtt;
                     }
-                    state.notify?.();
+                    state.notify?.(advanced);
                 } catch (err) {
                     console.warn('Ignoring invalid packet-loss acknowledgement:', err.message);
                 }

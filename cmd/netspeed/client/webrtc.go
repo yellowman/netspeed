@@ -34,15 +34,17 @@ type turnCredentials struct {
 
 // Signaling request/response.
 type signalingRequest struct {
+	Negotiated  bool   `json:"negotiated,omitempty"`
 	SDP         string `json:"sdp"`
 	Type        string `json:"type"`
 	TestProfile string `json:"testProfile"`
 }
 
 type signalingResponse struct {
-	SDP    string `json:"sdp"`
-	Type   string `json:"type"`
-	TestID string `json:"testId"`
+	Negotiated bool   `json:"negotiated,omitempty"`
+	SDP        string `json:"sdp"`
+	Type       string `json:"type"`
+	TestID     string `json:"testId"`
 }
 
 type packetTestReportRequest struct {
@@ -97,8 +99,9 @@ func (c *Client) fetchTURNCredentials(ctx context.Context) (*turnCredentials, er
 }
 
 // exchangeOffer sends an SDP offer and receives the answer.
-func (c *Client) exchangeOffer(ctx context.Context, offerSDP string) (*signalingResponse, error) {
+func (c *Client) exchangeOffer(ctx context.Context, offerSDP string, negotiated bool) (*signalingResponse, error) {
 	body, err := json.Marshal(signalingRequest{
+		Negotiated:  negotiated,
 		SDP:         offerSDP,
 		Type:        "offer",
 		TestProfile: "loss-exact-v1",
@@ -438,12 +441,8 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 	if relayed {
 		timeout = 6 * time.Second
 	}
-	ordered := false
-	maxRetransmits := uint16(0)
-	dataChannel, err := peerConnection.CreateDataChannel("packet-loss", &webrtc.DataChannelInit{
-		Ordered:        &ordered,
-		MaxRetransmits: &maxRetransmits,
-	})
+	negotiated := !relayed && c.packetLossNegotiated
+	dataChannel, err := iceudp.PacketChannel(peerConnection, negotiated)
 	if err != nil {
 		return nil, fmt.Errorf("create packet-loss data channel: %w", err)
 	}
@@ -520,7 +519,7 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 	if local == nil || !strings.Contains(local.SDP, "a=candidate:") || (relayed && !strings.Contains(local.SDP, " typ relay")) {
 		return nil, errors.New("no ICE candidate")
 	}
-	signaling, err := c.exchangeOffer(ctx, local.SDP)
+	signaling, err := c.exchangeOffer(ctx, local.SDP, negotiated)
 	if err != nil {
 		return &PacketLossResult{Unavailable: true, Reason: fmt.Sprintf("signaling failed: %v", err)}, nil
 	}
@@ -533,6 +532,9 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 			c.cancelPacketTest(ctx, signaling.TestID)
 		}
 	}()
+	if signaling.Negotiated != negotiated {
+		return &PacketLossResult{Unavailable: true, Reason: "server did not confirm packet channel mode"}, nil
+	}
 	if err := peerConnection.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeAnswer,
 		SDP:  signaling.SDP,

@@ -74,7 +74,8 @@ contract must update and test all three implementations: Go, C, and browser.
 
 A complete C build uses libdatachannel's C API for the exact v2 packet test. It:
 
-1. tries a direct UDP peer and the unordered, unreliable `packet-loss` channel;
+1. tries a direct UDP peer and the unordered, unreliable `packet-loss`
+   channel, reserving stream 0 when `/meta` advertises `packetLossNegotiated`;
 2. only after failed setup obtains credentials to try TURN/UDP, followed by
    diagnostic TURN/TCP if supported by the backend;
 3. exchanges SDP at `/api/packet-test/offer`, releases failed sessions via

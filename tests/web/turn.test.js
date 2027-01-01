@@ -31,7 +31,12 @@ async function directPacketTest() {
             assert.deepEqual(config, { iceServers: [], iceTransportPolicy: 'all' });
             return {
                 ...peer('complete', 'host'),
-                createDataChannel() {
+                createDataChannel(label, options) {
+                    assert.equal(label, 'packet-loss');
+                    assert.deepEqual(options, {
+                        ordered: false, maxRetransmits: 0,
+                        ...(scenario === 'echo' ? { negotiated: true, id: 0 } : {})
+                    });
                     return {
                         readyState: 'open',
                         bufferedAmount: scenario === 'backlog' ? 64 * 1200 : 0,
@@ -63,9 +68,13 @@ async function directPacketTest() {
                 close() {}
             };
         };
-        global.fetch = async url => {
+        global.fetch = async (url, request) => {
             calls.push(url);
-            if (url.endsWith('/offer')) return Response.json({ type: 'answer', sdp: 'v=0', testId: 'id' });
+            if (url.endsWith('/offer')) {
+                const { negotiated } = JSON.parse(request.body);
+                assert.equal(negotiated, scenario === 'echo' ? true : undefined);
+                return Response.json({ type: 'answer', sdp: 'v=0', testId: 'id', negotiated });
+            }
             if (url.endsWith('/report')) return Response.json({
                 ok: accept, protocolVersion: 2, frameSizeBytes: 1200,
                 forwardReceived: scenario === 'lost' ? 0 : 2,
@@ -95,7 +104,7 @@ async function directPacketTest() {
         accept = true;
         for (scenario of ['echo', 'pending', 'backlog', 'send-failed']) {
             calls.length = 0;
-            setResults({ meta: { turnRelayConfigured: true } });
+            setResults({ meta: { turnRelayConfigured: true, packetLossNegotiated: scenario === 'echo' } });
             const packet = await runPacketLossTest();
             if (scenario === 'echo') {
                 assert.equal(packet.completion, 'acknowledged');
@@ -199,12 +208,48 @@ async function probePacing() {
         await draining;
         assert.equal(dc.bufferedAmountLowThreshold, 0);
         assert.equal(dc.onbufferedamountlow, null);
+        // Chrome can queue a valid echo ahead of bufferedamountlow.
+        // Only an advancing reply releases a single already due slot.
+        const delayed = create();
+        dc.bufferedAmount = 0;
+        const credits = sendPacketTrain(dc, delayed, 4, (i, t) => delayed.sendTimes.set(i, t));
+        dc.bufferedAmount = 48 * 1200;
+        tick(timer.at);
+        now += 500;
+        delayed.notify(false);
+        assert.equal(delayed.sendTimes.size, 1);
+        delayed.notify(true);
+        assert.equal(delayed.sendTimes.size, 2);
+        assert.equal(timer.at, now + 10);
+        tick(timer.at);
+        dc.bufferedAmount = 63 * 1200;
+        delayed.notify(true);
+        assert.equal(delayed.sendTimes.size, 2, 'keep space below the hard limit');
+        dc.bufferedAmount = 0;
+        dc.onbufferedamountlow();
+        tick(timer.at);
+        await credits;
+        assert.equal(delayed.sendTimes.size, 4);
+
         const stuck = create();
         dc.bufferedAmount = 48 * 1200;
         const blocked = sendPacketTrain(dc, stuck, 2, () => assert.fail('submitted into a full queue'));
         tick(timer.at);
         await assert.rejects(blocked, /backlog/);
         assert(stuck.backlog);
+
+        // An ACK at the deadline must not extend a stuck queue's life,
+        // even when its callback runs before the expired timer.
+        const expired = create();
+        dc.bufferedAmount = 0;
+        const late = sendPacketTrain(dc, expired, 2, (i, t) => expired.sendTimes.set(i, t));
+        dc.bufferedAmount = 48 * 1200;
+        tick(timer.at);
+        now = timer.at;
+        expired.notify(true);
+        await assert.rejects(late, /backlog/);
+        assert.equal(expired.sendTimes.size, 1);
+        assert.equal(timer, undefined);
         dc.bufferedAmount = 0;
 
         const stale = create();

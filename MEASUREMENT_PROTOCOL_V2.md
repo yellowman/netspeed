@@ -458,6 +458,15 @@ sends exact 1,200-byte SCTP user messages. The daemon acknowledges each unique,
 valid probe once. Duplicate probes are counted but not acknowledged again.
 
 Browser, Go and C NetSpeed clients attempt direct UDP without a relay.
+When `/meta` advertises `packetLossNegotiated: true`, direct peers create
+the unordered `packet-loss` channel on SCTP stream 0 with zero retransmits.
+The client sets `negotiated: true` in the offer JSON and the server must
+confirm it in the answer. Both peers then skip the in-band channel open
+exchange. Without the capability, and for relay attempts, clients use the
+in-band channel. A channel mode mismatch fails setup before any probes.
+Pion peers can also agree on SCTP initialization parameters in SDP (SNAP).
+Peers without SNAP still use the ordinary SCTP handshake.
+
 Only a failed setup may trigger TURN/UDP and then, when supported,
 TURN/TCP. Clients verify the selected ICE candidate type and protocol.
 `packetLoss.path` identifies `direct-udp`, `turn-udp` or `turn-tcp`.
@@ -498,10 +507,13 @@ RTT plus 320 ms. A new high sequence prompts an immediate recheck.
 After one second without such progress the feedback expires. A high
 steady RTT, missing probes or reordering alone cannot trigger this pause.
 The local transport queue is checked independently. At 48 frames of
-buffered data the client waits for the low-water event, then resumes
-once the queue falls below 48 frames. A queue still at or above this
-threshold after three seconds fails the test. The hard 64-frame limit
-and the completion deadlines still apply.
+buffered data the client waits for the low-water event. A browser can
+deliver a validated echo before updating its buffered byte count.
+While waiting, each new high sequence can release one due browser probe
+if fewer than 63 frames are buffered and the RTT check allows the send.
+Duplicates and reordered replies cannot release it. An unresolved wait
+fails after three seconds. The hard 64-frame limit and the completion
+deadlines still apply.
 
 In `packetLoss.pacing`, `sendDurationMs` measures the interval from first
 to last successful submission, `maxSendGapMs` is the longest interval
