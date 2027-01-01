@@ -947,7 +947,10 @@ An optional `negotiated: true` in the offer JSON reserves stream 0 for
 `packet-loss`. The daemon creates and attaches that unordered, zero-retry
 channel before setting the remote description and confirms
 `negotiated: true` in the answer. If omitted, the client opens the
-channel in band. Both modes use the same session and report lifecycle.
+channel in band. A negotiated direct offer to a single bound address with
+no external ICE servers uses ICE Lite on the answering side. Discovery
+and in-band offers keep full ICE. Both modes use the same session and
+report lifecycle.
 
 #### server behavior (using e.g. pion/webrtc)
 

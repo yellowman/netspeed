@@ -462,8 +462,11 @@ When `/meta` advertises `packetLossNegotiated: true`, direct peers create
 the unordered `packet-loss` channel on SCTP stream 0 with zero retransmits.
 The client sets `negotiated: true` in the offer JSON and the server must
 confirm it in the answer. Both peers then skip the in-band channel open
-exchange. Without the capability, and for relay attempts, clients use the
-in-band channel. A channel mode mismatch fails setup before any probes.
+exchange. A daemon bound to one host address without external ICE
+servers answers these direct offers with ICE Lite. The full ICE client
+initiates checks and nominates the pair. Without the capability, and
+for relay attempts, clients use the in-band channel. A channel mode
+mismatch fails setup before any probes.
 Pion peers can also agree on SCTP initialization parameters in SDP (SNAP).
 Peers without SNAP still use the ordinary SCTP handshake.
 

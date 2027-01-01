@@ -11,11 +11,10 @@ contract is [`../MEASUREMENT_PROTOCOL_V2.md`](../MEASUREMENT_PROTOCOL_V2.md).
 
 The NetSpeed packet stage starts with direct UDP. When the daemon supports
 it, both peers reserve stream 0 to skip an extra channel setup exchange.
-If setup fails the client can
-obtain credentials and use TURN/UDP. With a libnice backend, TURN/TCP can
-check connectivity with eight probes and leaves all loss percentages null. The pinned libjuice
-backend only supports UDP. See `packetLoss.path` and `fallbackReason` in
-JSON. The client targets 10 ms between submissions, including time spent
+If setup fails the client can obtain credentials and use TURN/UDP. With
+libnice, TURN/TCP checks connectivity with eight probes and leaves all
+loss percentages null. The pinned libjuice backend only supports UDP.
+See `packetLoss.path` and `fallbackReason` in JSON. The client targets 10 ms between submissions, including time spent
 in the send call. `packetLoss.pacing` shows the actual duration, largest
 gap and how often reply feedback or the local send buffer caused a pause.
 Cloudflare loopback remains relay-only.

@@ -35,7 +35,7 @@ type dataChannel interface {
 }
 
 type peerConnectionFactory interface {
-	New(pion.Configuration) (peerConnection, error)
+	New(pion.Configuration, bool) (peerConnection, error)
 }
 
 var (
@@ -46,8 +46,8 @@ var (
 
 type pionPeerConnectionFactory struct{ localIP net.IP }
 
-func (f pionPeerConnectionFactory) New(config pion.Configuration) (peerConnection, error) {
-	pc, err := iceudp.New(f.localIP, config)
+func (f pionPeerConnectionFactory) New(config pion.Configuration, negotiated bool) (peerConnection, error) {
+	pc, err := iceudp.NewAnswerer(f.localIP, config, negotiated)
 	if err != nil {
 		return nil, err
 	}

@@ -69,7 +69,7 @@ type fakePeerConnectionFactory struct {
 	new     func(pion.Configuration) (peerConnection, error)
 }
 
-func (factory *fakePeerConnectionFactory) New(config pion.Configuration) (peerConnection, error) {
+func (factory *fakePeerConnectionFactory) New(config pion.Configuration, _ bool) (peerConnection, error) {
 	factory.mu.Lock()
 	factory.configs = append(factory.configs, config)
 	newConnection := factory.new
@@ -1031,6 +1031,9 @@ func TestEmbeddedPeerAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(answer, "a=ice-lite") {
+		t.Fatal("legacy negotiation must retain full ICE")
+	}
 	found := false
 	for line := range strings.SplitSeq(answer, "\r\n") {
 		if strings.HasPrefix(line, "a=candidate:") {
@@ -1169,6 +1172,9 @@ func TestNegotiatedFirstProbe(t *testing.T) {
 			answer, _, err := manager.HandleOfferForClient(ctx, sdp, "loss-exact-v1", "test", true)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !strings.Contains(answer, "a=ice-lite") {
+				t.Fatal("bound direct answerer did not select ICE Lite")
 			}
 			if strings.Contains(answer, "a=sctp-init:") != snap {
 				t.Fatal("SCTP setup did not match peer support")

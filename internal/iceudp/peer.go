@@ -46,15 +46,41 @@ func (n *boundNetwork) Interfaces() ([]*transport.Interface, error) {
 	return []*transport.Interface{iface}, nil
 }
 
-// New uses the bound address when known. Otherwise ICE gathers host addresses.
+// New creates a full ICE peer even when the client binds a single IP.
 func New(ip net.IP, config pion.Configuration) (*pion.PeerConnection, error) {
+	return newPeer(ip, config, false)
+}
+
+// NewAnswerer lets a direct client nominate the pair on a bound server.
+// Discovery, external ICE servers and in-band peers still use full ICE.
+func NewAnswerer(ip net.IP, config pion.Configuration, direct bool) (*pion.PeerConnection, error) {
+	lite := direct && ip != nil && !ip.IsUnspecified() && len(config.ICEServers) == 0
+	return newPeer(ip, config, lite)
+}
+
+// Keep the receive queue policy when the Go client discovers its
+// interfaces. A nil SettingEngine network would use plain stdnet sockets.
+func hostNetwork(ip net.IP) (transport.Net, error) {
+	if ip != nil {
+		return &boundNetwork{ip: ip}, nil
+	}
+	network := &Network{}
+	return network, network.UpdateInterfaces()
+}
+
+func newPeer(ip net.IP, config pion.Configuration, lite bool) (*pion.PeerConnection, error) {
+	network, err := hostNetwork(ip)
+	if err != nil {
+		return nil, err
+	}
 	var settings pion.SettingEngine
+	settings.SetNet(network)
+	settings.SetLite(lite)
 	// Trade the SCTP INIT exchange for SDP parameters when both peers
 	// support SNAP. Ordinary SCTP remains available for all other peers.
 	settings.EnableSctpSnap(true)
 	settings.SetNetworkTypes([]pion.NetworkType{pion.NetworkTypeUDP4, pion.NetworkTypeUDP6})
 	if ip != nil {
-		settings.SetNet(&boundNetwork{ip: ip})
 		settings.SetIncludeLoopbackCandidate(ip.IsLoopback())
 		settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	}

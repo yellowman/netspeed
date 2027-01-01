@@ -6,7 +6,78 @@ the client behind 192.0.2.1/24. The server on 192.0.2.2/24 had no route
 back to the private subnet. Only established or related traffic could
 cross the router from the server side.
 
-## UDP receive queues and sender pacing
+## Direct channel setup
+
+All 12 cases passed the unchanged path and result checks in one run.
+There was one invocation per cell with no retries, substituted results
+or timeout increases. The four UDP runs on each path used 1,000 probes.
+The TCP diagnostic has no loss score. Libjuice passed its negative check
+by leaving delivery unavailable when the router blocked all UDP.
+
+| Client | Direct UDP | TURN/UDP | TURN/TCP |
+| --- | ---: | ---: | ---: |
+| Go | 1,000 / 1,000 | 1,000 / 1,000 | 8 / 8 |
+| C, libjuice | 1,000 / 1,000 | 1,000 / 1,000 | Unsupported |
+| Chromium | 1,000 / 1,000 | 1,000 / 1,000 | 8 / 8 |
+| C, libnice | 1,000 / 1,000 | 1,000 / 1,000 | 8 / 8 |
+
+All 8,010 large TURN/UDP and 48 large TURN/TCP DTLS records matched
+on both sides of NAT and at the server relay socket. Neither guest
+recorded a UDP receive-buffer drop in the entire matrix. The embedded
+TURN socket drop counter stayed at zero.
+
+### Direct captures
+
+All four direct sessions requested
+only an offer and a report. There were no relay credentials, allocations
+or port 3478 packets. The router captures matched in both directions for
+every large DTLS record. Application counts come from the endpoints because
+a message can span multiple transport records.
+
+| Client | First large DTLS record (ms) | Large records across NAT | Unique replies |
+| --- | ---: | ---: | ---: |
+| Go | 492 | 2,000 | 1,000 / 1,000 |
+| C, libjuice | 536 | 2,000 | 1,000 / 1,000 |
+| Chromium | 720 | 2,007 | 1,000 / 1,000 |
+| C, libnice | 311 | 2,000 | 1,000 / 1,000 |
+
+Times start at the first ICE check on the WAN capture. Before data the
+clients initiated two or three checks each. The daemon initiated none.
+The 10 ms target was unchanged. The first-to-last submission times were
+12.621 s for Go, 11.762 s for libjuice, 25.115 s for Chromium and
+12.613 s for libnice. Chromium's largest send gap was 446 ms.
+
+### Changes since 0832869
+
+Go and libnice both established two-way traffic but ran out of setup
+time before submitting a direct probe. Go successfully fell back. The
+last libnice error described a fallback peer whose selected pair was
+direct despite the requested relay policy. The client still rejects such
+a pair. The new peers agree on the stream in signaling and skip the
+channel-open exchange. Go and the daemon also agreed on SCTP initialization
+in SDP. Chromium and the two C builds used ordinary SCTP.
+
+Chromium previously stopped while waiting for its send buffer to drain
+with 487 unique echoes after 538 submissions. The return capture showed
+538 large records crossing the router. The browser can now use a validated
+advance of the highest echoed sequence to submit one due probe during a
+buffer wait. The hard buffer limit, pacing interval and deadlines still apply.
+
+An intermediate full matrix at 2938e14 passed 11 of 12 checks. Libjuice
+reached encrypted traffic but timed out opening the direct channel. Go
+logged 994 replies and the guest recorded 18 UDP receive-buffer drops.
+Chromium recorded 998 replies via TURN/UDP with nine guest receive-buffer
+drops. Datagram errors cannot be mapped one for one to missing echoes.
+
+The next build uses ICE Lite for negotiated direct sessions on a single
+bound server with no external ICE servers. This removes redundant server
+checks. Go also applies its receive-buffer request to sockets created by
+interface discovery. Previously only bound and relay sockets received it.
+Each build used the same guest configuration, deadlines and capture
+verifier. Host CPU availability varied, so timings from different runs
+are not a controlled performance comparison.
+
+## UDP receive queues and sender pacing at 0832869
 
 One invocation per case, with no retries or replacements. All four
 TURN/UDP cases completed with 1,000 unique probes received by the daemon,

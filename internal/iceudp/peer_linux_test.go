@@ -1,6 +1,7 @@
 package iceudp
 
 import (
+	"errors"
 	"net"
 	"syscall"
 	"testing"
@@ -40,20 +41,37 @@ func TestReceiveQueue(t *testing.T) {
 		t.Skipf("cannot configure receive queue on this host: %v", err)
 	}
 	want := receiveQueue(t, ref)
-	var network Network
-	udp, err := network.ListenUDP("udp4", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer udp.Close()
-	packet, err := network.ListenPacket("udp4", addr.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer packet.Close()
-	for name, socket := range map[string]any{"ListenUDP": udp, "ListenPacket": packet} {
-		if got := receiveQueue(t, socket.(syscall.Conn)); got != want {
-			t.Errorf("%s receive buffer = %d, want %d", name, got, want)
-		}
+	for _, tc := range []struct {
+		name string
+		ip   net.IP
+	}{{"bound", addr.IP}, {"discovery", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			network, err := hostNetwork(tc.ip)
+			if err != nil {
+				if tc.ip == nil && errors.Is(err, syscall.EPERM) {
+					t.Skipf("interface inventory denied by host: %v", err)
+				}
+				t.Fatal(err)
+			}
+			interfaces, err := network.Interfaces()
+			if err != nil || len(interfaces) == 0 {
+				t.Fatalf("missing ICE interface inventory: %v", err)
+			}
+			udp, err := network.ListenUDP("udp4", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer udp.Close()
+			packet, err := network.ListenPacket("udp4", addr.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer packet.Close()
+			for name, socket := range map[string]any{"ListenUDP": udp, "ListenPacket": packet} {
+				if got := receiveQueue(t, socket.(syscall.Conn)); got != want {
+					t.Errorf("%s receive buffer = %d, want %d", name, got, want)
+				}
+			}
+		})
 	}
 }

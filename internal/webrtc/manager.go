@@ -513,7 +513,7 @@ func (manager *Manager) HandleOfferForClient(ctx context.Context, offerSDP strin
 	}
 	connection, err := manager.factory.New(pion.Configuration{
 		ICEServers: cloneICEServers(config.ICEServers),
-	})
+	}, negotiated)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to create peer connection: %w", err)
 	}
