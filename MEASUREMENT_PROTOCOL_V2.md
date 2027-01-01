@@ -478,8 +478,30 @@ Session ownership, disconnect recovery, and teardown are defined by
 hardening are defined by
 [`SERVICE_HARDENING.md`](SERVICE_HARDENING.md).
 
-When TURN/TCP is used, the same frames and daemon counters verify
-application delivery. All clients leave loss percentages null. The browser records the first
+Direct UDP and TURN/UDP submit 1,000 probes each. TURN/TCP submits eight
+probes for a connectivity check. All use 10 ms spacing. No path retries a
+failed send. `sent` and `forwardSent` alias `submitted`, the number of
+messages accepted by the local data channel. `acknowledgementsSent` counts
+successful ACK submissions at the daemon. Neither counter proves delivery.
+A unique valid ACK for a submitted sequence always counts as received,
+even if its timing sample is unusable.
+
+Clients finish as soon as all replies arrive (`completion: acknowledged`).
+Otherwise UDP waits for three seconds of quiet after the last submission,
+new unique reply or send-buffer drain. Six seconds after the last submission
+is the absolute limit. Only a settled run (`quiet` or `acknowledged`) can
+score UDP loss. A silent UDP path with empty buffers can report 100% loss.
+If a sender reaches 64 frames of buffered data before the next submission,
+the attempt stops. A failed submission, interrupted channel, unresolved
+buffered data with missing replies, ACK submission error, or hard deadline
+makes loss unavailable. Inspect `completion`, `sendFailures`,
+`ackSendFailures`, `bufferedBytes` and `ackBufferedBytes`. Transport buffers
+may still include frames whose delivery the peer has already confirmed.
+
+TURN/TCP waits at most 1.5 seconds after the last submission.
+`connectivity` is `verified` when at least one unique reply reconciles
+with the daemon counters and `unverified` otherwise. This check cannot
+score UDP loss. All clients leave loss percentages null. The browser records the first
 UDP gathering outcome and the separate TCP outcome. It sets
 `packetLoss.deliveryTransport` to `tcp`, marks loss unavailable and leaves
 all loss percentages and the loss pattern null. TCP retransmissions on the
@@ -513,7 +535,10 @@ After collecting acknowledgements, the client sends its transaction result to:
 POST /api/packet-test/report
 ```
 
-The daemon snapshots the active session before closing it and returns:
+The report includes the selected path in `transportProtocol` and a null
+`lossPercent` for `turn-tcp`. The daemon waits for any in-flight probe to
+finish ACK submission, seals its counters and closes the session. A response
+for 99 valid receipts looks like this.
 
 ```json
 {
@@ -524,7 +549,8 @@ The daemon snapshots the active session before closing it and returns:
   "acknowledgementsSent": 99,
   "duplicateFrames": 0,
   "invalidFrames": 0,
-  "ackSendFailures": 0
+  "ackSendFailures": 0,
+  "ackBufferedBytes": 0
 }
 ```
 

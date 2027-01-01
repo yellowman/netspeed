@@ -54,6 +54,15 @@ int main(int argc, char **argv)
     if (getenv("TEST_NO_RELAY")) expected = "no TURN relay candidate";
     if (getenv("TEST_DIRECT") || getenv("TEST_NO_PAIR")) expected = "not a verified TURN relay";
     if (getenv("TEST_SWITCH")) expected = "TURN relay path lost";
+    if (getenv("TEST_BACKLOG")) expected = "backlog";
+    if (getenv("TEST_SEND_FAIL")) expected = "send-failed";
+    if (getenv("TEST_BACKLOG") || getenv("TEST_SEND_FAIL")) {
+        if (result.sent || result.received ||
+            result.send_failures != (getenv("TEST_SEND_FAIL") != NULL) ||
+            (result.buffered_bytes > 0) != (getenv("TEST_BACKLOG") != NULL)) return 1;
+    }
+    if (strcmp(expected, "server rejected packet report") == 0 &&
+        (result.sent != PACKET_LOSS_COUNT || result.received != result.sent)) return 1;
     if (!strstr(result.reason, expected)) {
         fprintf(stderr, "unexpected unavailable reason: %s\n", result.reason);
         return 1;

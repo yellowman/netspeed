@@ -17,6 +17,7 @@
 
 #ifdef NETSPEED_HAVE_LIBDATACHANNEL
 #include <rtc/rtc.h>
+#include <unistd.h>
 #endif
 
 #define PACKET_HEADER_SIZE 32
@@ -165,6 +166,7 @@ typedef struct {
     int duplicate_frames;
     int invalid_frames;
     int ack_send_failures;
+    int ack_buffered_bytes;
 } packet_report_t;
 
 typedef struct {
@@ -181,6 +183,8 @@ typedef struct {
     struct timespec sent_monotonic[PACKET_LOSS_COUNT];
     double rtts[PACKET_LOSS_COUNT];
     int ack_count;
+    int rtt_count;
+    unsigned int progress;
 } rtc_state_t;
 
 static bool config_canceled(const packet_loss_config_t *config)
@@ -332,6 +336,16 @@ static void RTC_API error_callback(int id, const char *message, void *opaque)
     pthread_mutex_unlock(&rtc->mutex);
 }
 
+static void RTC_API drained_callback(int id, void *opaque)
+{
+    (void)id;
+    rtc_state_t *rtc = opaque;
+    pthread_mutex_lock(&rtc->mutex);
+    rtc->progress++;
+    timing_event_signal(rtc->wake);
+    pthread_mutex_unlock(&rtc->mutex);
+}
+
 static void RTC_API message_callback(int id, const char *message, int size, void *opaque)
 {
     (void)id;
@@ -349,10 +363,12 @@ static void RTC_API message_callback(int id, const char *message, int size, void
     pthread_mutex_lock(&rtc->mutex);
     if (!rtc->ack_seen[sequence] && rtc->sent_valid[sequence]) {
         double rtt_ms = timing_diff_ms(&rtc->sent_monotonic[sequence], &now);
-        if (rtt_ms > 0 && rtt_ms < 30000) {
-            rtc->ack_seen[sequence] = true;
-            rtc->rtts[rtc->ack_count++] = rtt_ms;
-        }
+        rtc->ack_seen[sequence] = true;
+        rtc->ack_count++;
+        rtc->progress++;
+        if (rtt_ms > 0 && rtt_ms < 30000)
+            rtc->rtts[rtc->rtt_count++] = rtt_ms;
+        timing_event_signal(rtc->wake);
     }
     pthread_mutex_unlock(&rtc->mutex);
 }
@@ -363,6 +379,32 @@ static int64_t packet_deadline(const packet_loss_config_t *config, int timeout_m
     int64_t limit = (int64_t)config->deadline.tv_sec * 1000 +
                     config->deadline.tv_nsec / 1000000;
     return end < limit ? end : limit;
+}
+
+/* The pipe coalesces notifications. Only a new ACK or a drained send
+ * buffer extends the quiet interval, never past the absolute deadline. */
+static const char *wait_replies(const packet_loss_config_t *config, rtc_state_t *rtc,
+                                int submitted, bool tcp)
+{
+    int64_t hard = packet_deadline(config, tcp ? 1500 : 2 * PACKET_LOSS_DRAIN_MS);
+    int64_t idle = packet_deadline(config, PACKET_LOSS_DRAIN_MS);
+    unsigned int progress = 0;
+    while (!config_canceled(config)) {
+        pthread_mutex_lock(&rtc->mutex);
+        bool complete = rtc->ack_count == submitted;
+        bool failed = rtc->failed || rtc->closed;
+        unsigned int current = rtc->progress;
+        pthread_mutex_unlock(&rtc->mutex);
+        if (complete) return "acknowledged";
+        if (failed) return "interrupted";
+        if (progress != current) idle = packet_deadline(config, PACKET_LOSS_DRAIN_MS);
+        progress = current;
+        int64_t now = timing_monotonic_ms();
+        if (!tcp && idle <= hard && now >= idle) return "quiet";
+        if (now >= hard) return "deadline";
+        timing_event_wait(rtc->wake, !tcp && idle < hard ? idle : hard);
+    }
+    return "interrupted";
 }
 
 static bool wait_flag(const packet_loss_config_t *config, rtc_state_t *rtc,
@@ -501,13 +543,14 @@ static int parse_report(const char *body, packet_report_t *report)
     report->acknowledgements_sent = json_get_int(root, "acknowledgementsSent", -1);
     report->duplicate_frames = json_get_int(root, "duplicateFrames", -1);
     report->invalid_frames = json_get_int(root, "invalidFrames", -1);
+    report->ack_buffered_bytes = json_get_int(root, "ackBufferedBytes", 0);
     report->ack_send_failures = json_get_int(root, "ackSendFailures", -1);
     json_free(root);
     return 0;
 }
 
 static int report_packet_test(const packet_loss_config_t *config, const char *test_id,
-                              int sent, int received, const rtt_stats_t *rtt,
+                              const char *path, int sent, int received, const rtt_stats_t *rtt,
                               double jitter, packet_report_t *report,
                               char *error, size_t error_len)
 {
@@ -517,7 +560,10 @@ static int report_packet_test(const packet_loss_config_t *config, const char *te
     json_kv_string(&writer, "testId", test_id);
     json_kv_int(&writer, "sent", sent);
     json_kv_int(&writer, "received", received);
-    json_kv_number(&writer, "lossPercent", loss_percent(sent, received));
+    json_kv_string(&writer, "transportProtocol", path);
+    json_key(&writer, "lossPercent");
+    if (strcmp(path, "turn-tcp") == 0) json_null(&writer);
+    else json_number(&writer, loss_percent(sent, received));
     json_kv_number(&writer, "rttMinMs", rtt->min);
     json_kv_number(&writer, "rttMedianMs", rtt->median);
     json_kv_number(&writer, "rttP90Ms", rtt->p90);
@@ -556,7 +602,8 @@ static int validate_report(const packet_report_t *report, int sent, int received
         report->forward_received < 0 || report->forward_received > sent ||
         report->acknowledgements_sent < 0 ||
         report->acknowledgements_sent > report->forward_received ||
-        report->ack_send_failures < 0 ||
+        report->ack_buffered_bytes < 0 || report->ack_send_failures < 0 ||
+        report->ack_send_failures > report->forward_received ||
         report->acknowledgements_sent + report->ack_send_failures != report->forward_received ||
         received < 0 || received > report->acknowledgements_sent ||
         report->duplicate_frames < 0 || report->invalid_frames < 0) {
@@ -577,6 +624,10 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
     const char *path = !relay ? "direct-udp" : tcp ? "turn-tcp" : "turn-udp";
     bool can_fallback = true;
     int actual_sent = 0;
+    int send_failures = 0;
+    int buffered = 0;
+    const char *completion = "interrupted";
+    const int count = tcp && PACKET_LOSS_COUNT > 8 ? 8 : PACKET_LOSS_COUNT;
     char test_id[96] = {0};
     int status;
     http_session_t escape_session;
@@ -643,6 +694,7 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
     rtcSetClosedCallback(rtc.dc, closed_callback);
     rtcSetErrorCallback(rtc.dc, error_callback);
     rtcSetMessageCallback(rtc.dc, message_callback);
+    rtcSetBufferedAmountLowCallback(rtc.dc, drained_callback);
 
     char reason[256] = {0};
     if (rtcSetLocalDescription(rtc.pc, "offer") < 0 ||
@@ -684,11 +736,18 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
     }
 
     can_fallback = false;
-    for (int index = 0; index < PACKET_LOSS_COUNT && !config_canceled(config); index++) {
+    for (int index = 0; index < count; index++) {
+        if (index) timing_sleep_ms(PACKET_LOSS_INTERVAL_MS);
         pthread_mutex_lock(&rtc.mutex);
-        bool failed = rtc.failed;
+        bool failed = rtc.failed || rtc.closed;
         pthread_mutex_unlock(&rtc.mutex);
-        if (failed) break;
+        if (failed || config_canceled(config)) break;
+        buffered = rtcGetBufferedAmount(rtc.dc);
+        if (buffered < 0) break;
+        if (buffered >= 64 * NETSPEED_PACKET_FRAME_SIZE) {
+            completion = "backlog";
+            break;
+        }
         uint32_t sequence = (uint32_t)actual_sent;
         uint8_t frame[NETSPEED_PACKET_FRAME_SIZE];
         int64_t sent_wall = timing_now_ms();
@@ -703,40 +762,43 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
             pthread_mutex_lock(&rtc.mutex);
             rtc.sent_valid[sequence] = false;
             pthread_mutex_unlock(&rtc.mutex);
-            continue;
+            send_failures++;
+            completion = "send-failed";
+            break;
         }
         actual_sent++;
-        if (config->progress) config->progress("packet-loss", index + 1, PACKET_LOSS_COUNT, 0);
-        timing_sleep_ms(PACKET_LOSS_INTERVAL_MS);
+        if (config->progress) config->progress("packet-loss", actual_sent, count, 0);
     }
-    if (actual_sent == 0) {
-        snprintf(reason, sizeof(reason), "%s", "no exact-size packet probes were sent");
+    if (actual_sent == count) {
+        completion = wait_replies(config, &rtc, actual_sent, tcp);
+        buffered = rtcGetBufferedAmount(rtc.dc);
+    }
+    if (actual_sent != count || buffered < 0 || strcmp(completion, "interrupted") == 0) {
+        snprintf(reason, sizeof(reason), "Packet test incomplete: %s", completion);
         goto unavailable_cleanup;
     }
-    int64_t drain_until = packet_deadline(config, PACKET_LOSS_DRAIN_MS);
-    while (!config_canceled(config) && timing_event_wait(rtc.wake, drain_until)) {
-        /* State changes can also wake the reader during the drain period. */
-    }
-
     pthread_mutex_lock(&rtc.mutex);
     int ack_count = rtc.ack_count;
+    size_t rtt_count = (size_t)rtc.rtt_count;
     double rtts[PACKET_LOSS_COUNT];
-    memcpy(rtts, rtc.rtts, (size_t)ack_count * sizeof(*rtts));
+    memcpy(rtts, rtc.rtts, rtt_count * sizeof(*rtts));
     pthread_mutex_unlock(&rtc.mutex);
+    if (ack_count == actual_sent) completion = "acknowledged";
+    else if (buffered) completion = "backlog";
     rtt_stats_t rtt = {0};
     double jitter = 0;
-    if (ack_count > 0) {
-        rtt.min = stats_percentile(rtts, (size_t)ack_count, 0);
-        rtt.median = stats_percentile(rtts, (size_t)ack_count, 50);
-        rtt.p90 = stats_percentile(rtts, (size_t)ack_count, 90);
-        jitter = stats_jitter(rtts, (size_t)ack_count);
+    if (rtt_count > 0) {
+        rtt.min = stats_percentile(rtts, rtt_count, 0);
+        rtt.median = stats_percentile(rtts, rtt_count, 50);
+        rtt.p90 = stats_percentile(rtts, rtt_count, 90);
+        jitter = stats_jitter(rtts, rtt_count);
     }
     if (!selected_path(rtc.pc, relay)) {
         snprintf(reason, sizeof(reason), "%s", relay ? "TURN relay path lost during packet test" : "direct path lost during packet test");
         goto unavailable_cleanup;
     }
     packet_report_t report;
-    status = report_packet_test(config, test_id, actual_sent, ack_count, &rtt, jitter,
+    status = report_packet_test(config, test_id, path, actual_sent, ack_count, &rtt, jitter,
                                 &report, error, error_len);
     if (status != ERR_OK || validate_report(&report, actual_sent, ack_count, error, error_len) != 0) {
         snprintf(reason, sizeof(reason), "packet report failed: %s", error);
@@ -764,10 +826,24 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
     result->rtt_stats_ms = rtt;
     result->jitter_ms = jitter;
     snprintf(result->test_id, sizeof(result->test_id), "%s", test_id);
-    if (tcp) {
+    result->buffered_bytes = buffered;
+    result->ack_buffered_bytes = report.ack_buffered_bytes;
+    if (report.ack_send_failures) completion = "ack-send-failed";
+    else if (report.ack_buffered_bytes && ack_count < report.acknowledgements_sent)
+        completion = "backlog";
+    snprintf(result->completion, sizeof(result->completion), "%s", completion);
+    if (tcp || (strcmp(completion, "acknowledged") && strcmp(completion, "quiet"))) {
         result->unavailable = true;
         result->reverse_loss_available = result->forward_loss_available = false;
-        snprintf(result->reason, sizeof(result->reason), "TURN over TCP can mask packet loss");
+        if (tcp) {
+            snprintf(result->connectivity, sizeof(result->connectivity), "%s",
+                     ack_count ? "verified" : "unverified");
+            snprintf(result->reason, sizeof(result->reason),
+                     "TURN/TCP connectivity %s (%d/%d replies). TCP can mask packet loss.",
+                     result->connectivity, ack_count, actual_sent);
+        } else {
+            snprintf(result->reason, sizeof(result->reason), "Packet test incomplete: %s", completion);
+        }
     }
 
     rtcClose(rtc.dc);
@@ -780,11 +856,15 @@ static bool packet_attempt(const packet_loss_config_t *config, packet_loss_resul
 unavailable_cleanup:
     if (test_id[0]) cancel_test(config, test_id);
     unavailable(result, reason[0] ? reason : "packet-loss test unavailable");
-    if (!can_fallback && actual_sent > 0) {
+    if (!can_fallback && (actual_sent || send_failures || buffered > 0)) {
+        result->buffered_bytes = buffered > 0 ? buffered : 0;
+        result->send_failures = send_failures;
+        snprintf(result->completion, sizeof(result->completion), "%s", completion);
+        if (tcp) snprintf(result->connectivity, sizeof(result->connectivity), "unverified");
         snprintf(result->path, sizeof(result->path), "%s", path);
-        result->sent = actual_sent;
+        result->forward_sent = result->sent = actual_sent;
         pthread_mutex_lock(&rtc.mutex);
-        result->received = rtc.ack_count;
+        result->acknowledgements_received = result->received = rtc.ack_count;
         pthread_mutex_unlock(&rtc.mutex);
     }
     if (rtc.dc >= 0) {
@@ -812,6 +892,11 @@ int packet_loss_run(const packet_loss_config_t *config, packet_loss_result_t *re
         unavailable(result, "missing packet-test notification pipe");
         return ERR_OK;
     }
+#if defined(RTC_VERSION_MAJOR) && (RTC_VERSION_MAJOR > 0 || RTC_VERSION_MINOR >= 24)
+    /* A busy DTLS receive task and another waiting on its mutex can
+     * occupy both default workers, starving SCTP receive and flush. */
+    if (sysconf(_SC_NPROCESSORS_ONLN) < 4) rtcSetThreadPoolSize(4);
+#endif
     if (!packet_attempt(config, result, NULL, false, error, error_len) ||
         config->no_turn || config_canceled(config)) return ERR_OK;
     char direct_error[256];

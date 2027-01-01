@@ -976,10 +976,13 @@ acknowledgement denominator.
 
 #### 1.4.2 test and report
 
-The supported clients send 1,000 probes at 10 ms intervals, wait three seconds
-for late acknowledgements, and then call `POST /api/packet-test/report` with the
-`testId` and transaction/RTT summary. The daemon snapshots the active session
-before closing it and returns:
+The clients submit 1,000 UDP probes or eight TURN/TCP connectivity
+probes at 10 ms intervals. After the last ACK or a bounded drain they
+call `POST /api/packet-test/report` with the test ID, selected path in
+`transportProtocol`, counts and RTT summary. TURN/TCP reports send a null
+loss percentage. The daemon seals the session after any in-flight ACK
+submission finishes. A report with more receipts than submissions in
+either direction fails. The daemon returns the following counters.
 
 ```json
 {
@@ -990,7 +993,8 @@ before closing it and returns:
   "acknowledgementsSent": 998,
   "duplicateFrames": 0,
   "invalidFrames": 0,
-  "ackSendFailures": 0
+  "ackSendFailures": 0,
+  "ackBufferedBytes": 0
 }
 ```
 

@@ -25,12 +25,29 @@ async function directPacketTest() {
     const originalFetch = global.fetch;
     const calls = [];
     let accept = true;
+    let scenario = 'lost';
     try {
         global.RTCPeerConnection = function (config) {
             assert.deepEqual(config, { iceServers: [], iceTransportPolicy: 'all' });
             return {
                 ...peer('complete', 'host'),
-                createDataChannel() { return { readyState: 'open', send() {}, close() {} }; },
+                createDataChannel() {
+                    return {
+                        readyState: 'open',
+                        bufferedAmount: scenario === 'backlog' ? 64 * 1200 : 0,
+                        send(data) {
+                            if (scenario === 'send-failed') throw new Error('local send failure');
+                            if (scenario !== 'echo') return;
+                            const { sequence } = api.__test.decodePacketFrame(data);
+                            const ack = api.__test.encodePacketFrame(sequence, Date.now(), true, Date.now());
+                            queueMicrotask(() => {
+                                this.onmessage?.({ data: ack });
+                                this.onmessage?.({ data: ack });
+                            });
+                        },
+                        close() {}
+                    };
+                },
                 async setRemoteDescription() {},
                 async getStats() {
                     // The selected pair takes precedence over another successful check.
@@ -51,7 +68,9 @@ async function directPacketTest() {
             if (url.endsWith('/offer')) return Response.json({ type: 'answer', sdp: 'v=0', testId: 'id' });
             if (url.endsWith('/report')) return Response.json({
                 ok: accept, protocolVersion: 2, frameSizeBytes: 1200,
-                forwardReceived: 0, acknowledgementsSent: 0, duplicateFrames: 0,
+                forwardReceived: scenario === 'lost' ? 0 : 2,
+                acknowledgementsSent: scenario === 'lost' ? 0 : 2,
+                ackBufferedBytes: scenario === 'pending' ? 1200 : 0, duplicateFrames: 0,
                 invalidFrames: 0, ackSendFailures: 0
             });
             if (url.endsWith('/cancel')) return new Response(null, { status: 204 });
@@ -62,6 +81,7 @@ async function directPacketTest() {
         assert.equal(lost.path, 'direct-udp');
         assert.equal(lost.forwardLossPercent, 100);
         assert.equal(lost.sent, 2);
+        assert.equal(lost.completion, 'quiet');
         assert.deepEqual(calls, ['/api/packet-test/offer', '/api/packet-test/report']);
         calls.length = 0;
         accept = false;
@@ -71,6 +91,27 @@ async function directPacketTest() {
         assert.equal(rejected.path, 'direct-udp');
         assert.equal(rejected.lossPercent, null);
         assert.deepEqual(calls, ['/api/packet-test/offer', '/api/packet-test/report', '/api/packet-test/cancel']);
+
+        accept = true;
+        for (scenario of ['echo', 'pending', 'backlog', 'send-failed']) {
+            calls.length = 0;
+            setResults({ meta: { turnRelayConfigured: true } });
+            const packet = await runPacketLossTest();
+            if (scenario === 'echo') {
+                assert.equal(packet.completion, 'acknowledged');
+                assert.equal(packet.received, 2);
+                assert.equal(packet.submitted, 2);
+                assert.equal(packet.lossPercent, 0);
+            } else {
+                assert.equal(packet.unavailable, true);
+                assert.equal(packet.lossPercent, null);
+                assert.equal(packet.completion, scenario === 'send-failed' ? 'send-failed' : 'backlog');
+                assert.equal(packet.sendFailures, scenario === 'send-failed' ? 1 : 0);
+            }
+            const submitted = scenario === 'echo' || scenario === 'pending';
+            assert.deepEqual(calls, ['/api/packet-test/offer',
+                submitted ? '/api/packet-test/report' : '/api/packet-test/cancel']);
+        }
     } finally {
         if (originalPeer === undefined) delete global.RTCPeerConnection;
         else global.RTCPeerConnection = originalPeer;

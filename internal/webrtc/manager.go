@@ -173,6 +173,10 @@ type Manager struct {
 // Session represents an active WebRTC test session. Mutable lifecycle fields
 // are private so that Manager remains the only resource owner.
 type Session struct {
+	// Serialize probe admission through ACK submission with finalization.
+	// Neither the manager nor the lifecycle lock is held across Send.
+	probeMu     sync.Mutex
+	sealed      bool
 	id          string
 	testProfile string
 	clientKey   string
@@ -228,6 +232,7 @@ type SessionSnapshot struct {
 // client combines it with its acknowledgement set to distinguish forward loss
 // from reverse acknowledgement loss and round-trip transaction loss.
 type PacketLossSnapshot struct {
+	AckBufferedBytes     uint64
 	FrameSizeBytes       int
 	ForwardReceived      int
 	AcknowledgementsSent int
@@ -689,7 +694,9 @@ func (manager *Manager) setupPacketLossChannel(session *Session, channel dataCha
 	})
 
 	channel.OnMessage(func(message pion.DataChannelMessage) {
-		if !session.acceptsMessages() {
+		session.probeMu.Lock()
+		defer session.probeMu.Unlock()
+		if session.sealed || !session.acceptsMessages() {
 			return
 		}
 
@@ -750,7 +757,7 @@ func (manager *Manager) CompletePacketLossSession(testID, clientKey string) (Pac
 	delete(manager.sessions, testID)
 	manager.mu.Unlock()
 
-	snapshot := session.packetLossSnapshot()
+	snapshot := session.finishProbes()
 	session.closeDetached("packet test report completed")
 	return snapshot, true
 }
@@ -1152,11 +1159,32 @@ func (session *Session) recordAckSent() {
 	session.stats.mu.Unlock()
 }
 
+func (session *Session) finishProbes() PacketLossSnapshot {
+	session.probeMu.Lock()
+	defer session.probeMu.Unlock()
+	session.sealed = true
+	return session.probeSnapshot()
+}
+
 func (session *Session) packetLossSnapshot() PacketLossSnapshot {
+	session.probeMu.Lock()
+	defer session.probeMu.Unlock()
+	return session.probeSnapshot()
+}
+
+func (session *Session) probeSnapshot() PacketLossSnapshot {
+	session.mu.RLock()
+	channel := session.dataChannel
+	session.mu.RUnlock()
+	var buffered uint64
+	if channel != nil {
+		buffered = channel.BufferedAmount()
+	}
 	session.stats.mu.RLock()
 	defer session.stats.mu.RUnlock()
 	return PacketLossSnapshot{
 		FrameSizeBytes:       protocol.PacketFrameSize,
+		AckBufferedBytes:     buffered,
 		ForwardReceived:      len(session.stats.ReceivedSequences),
 		AcknowledgementsSent: session.stats.AcknowledgementsSent,
 		DuplicateFrames:      session.stats.DuplicateFrames,

@@ -145,8 +145,10 @@ After shutdown, ICE configuration updates are ignored and new offers return
 
 A completed packet report uses `CompletePacketLossSession(testID, clientKey)`.
 The manager checks the creating client identity while holding its map lock,
-removes the exact session, snapshots counters, and closes resources outside the
-lock. Missing and wrong-owner IDs both return the same false result.
+and removes the exact session. Outside the map lock, a per-session mutex
+serializes each probe through ACK submission with the final snapshot.
+Completion seals the counters under that mutex, then releases it before
+closing the channel and peer. Missing and wrong-owner IDs both return the same false result.
 
 ## 7. deterministic qualification
 

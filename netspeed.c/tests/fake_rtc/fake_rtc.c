@@ -149,8 +149,22 @@ int rtcSetMessageCallback(int id, rtcMessageCallbackFunc cb)
     return 0;
 }
 
+int rtcGetBufferedAmount(int id)
+{
+    (void)id;
+    return getenv("TEST_BACKLOG") ? 64 * TEST_FRAME_SIZE : 0;
+}
+
+int rtcSetBufferedAmountLowCallback(int id, rtcOpenCallbackFunc cb)
+{
+    (void)id;
+    (void)cb;
+    return 0;
+}
+
 int rtcSendMessage(int id, const char *data, int size)
 {
+    if (getenv("TEST_SEND_FAIL")) return -1;
     if (id != TEST_DC || !data || size != TEST_FRAME_SIZE || !message_callback) return -1;
     uint8_t *ack = malloc(TEST_FRAME_SIZE);
     if (!ack) {
@@ -160,6 +174,7 @@ int rtcSendMessage(int id, const char *data, int size)
     memcpy(ack, data, TEST_FRAME_SIZE);
     ack[5] = TEST_PACKET_TYPE_ACK;
     write_u64(ack + 20, 1U);
+    message_callback(id, (const char *)ack, TEST_FRAME_SIZE, dc_user);
     message_callback(id, (const char *)ack, TEST_FRAME_SIZE, dc_user);
     free(ack);
     return 0;

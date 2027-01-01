@@ -102,6 +102,8 @@ int rtcSetOpenCallback(int id, rtcOpenCallbackFunc cb);
 int rtcSetClosedCallback(int id, rtcClosedCallbackFunc cb);
 int rtcSetErrorCallback(int id, rtcErrorCallbackFunc cb);
 int rtcSetMessageCallback(int id, rtcMessageCallbackFunc cb);
+int rtcGetBufferedAmount(int id);
+int rtcSetBufferedAmountLowCallback(int id, rtcOpenCallbackFunc cb);
 int rtcSendMessage(int id, const char *data, int size);
 int rtcClose(int id);
 int rtcDeleteDataChannel(int dc);

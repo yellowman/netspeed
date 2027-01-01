@@ -638,14 +638,15 @@ type PacketTestReportRequest struct {
 // counters let clients distinguish forward-path probe loss from reverse-path
 // acknowledgement loss and round-trip transaction loss.
 type PacketTestReportResponse struct {
-	OK                   bool `json:"ok"`
-	ProtocolVersion      int  `json:"protocolVersion"`
-	FrameSizeBytes       int  `json:"frameSizeBytes"`
-	ForwardReceived      int  `json:"forwardReceived"`
-	AcknowledgementsSent int  `json:"acknowledgementsSent"`
-	DuplicateFrames      int  `json:"duplicateFrames"`
-	InvalidFrames        int  `json:"invalidFrames"`
-	AckSendFailures      int  `json:"ackSendFailures"`
+	AckBufferedBytes     uint64 `json:"ackBufferedBytes"`
+	OK                   bool   `json:"ok"`
+	ProtocolVersion      int    `json:"protocolVersion"`
+	FrameSizeBytes       int    `json:"frameSizeBytes"`
+	ForwardReceived      int    `json:"forwardReceived"`
+	AcknowledgementsSent int    `json:"acknowledgementsSent"`
+	DuplicateFrames      int    `json:"duplicateFrames"`
+	InvalidFrames        int    `json:"invalidFrames"`
+	AckSendFailures      int    `json:"ackSendFailures"`
 }
 
 func validatePacketTestReport(report PacketTestReportRequest) error {
@@ -659,7 +660,8 @@ func validatePacketTestReport(report PacketTestReportRequest) error {
 		return fmt.Errorf("lossPercent must be between 0 and 100")
 	}
 	expectedLoss := float64(report.Sent-report.Received) * 100 / float64(report.Sent)
-	if math.Abs(report.LossPercent-expectedLoss) > 0.1 {
+	// A reliable relay hop can only diagnose connectivity. It has no loss score.
+	if report.TransportProtocol != "turn-tcp" && math.Abs(report.LossPercent-expectedLoss) > 0.1 {
 		return fmt.Errorf("lossPercent does not match sent and received counts")
 	}
 	for name, value := range map[string]float64{
@@ -720,8 +722,12 @@ func (s *Server) handlePacketTestReport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	log.Printf("Packet test report: testId=%s client=%s sent=%d transactionReceived=%d clientLoss=%.2f%% forwardReceived=%d acksSent=%d invalid=%d duplicates=%d ackSendFailures=%d rtt=[%.2f/%.2f/%.2f]ms jitter=%.2fms",
-		req.TestID, clientIP, req.Sent, req.Received, req.LossPercent,
+	if snapshot.ForwardReceived > req.Sent || req.Received > snapshot.AcknowledgementsSent {
+		http.Error(w, "packet report counters inconsistent with session", http.StatusBadRequest)
+		return
+	}
+	log.Printf("Packet test report: testId=%s client=%s transport=%q submitted=%d transactionReceived=%d forwardReceived=%d acksSubmitted=%d invalid=%d duplicates=%d ackSendFailures=%d rtt=[%.2f/%.2f/%.2f]ms jitter=%.2fms",
+		req.TestID, clientIP, req.TransportProtocol, req.Sent, req.Received,
 		snapshot.ForwardReceived, snapshot.AcknowledgementsSent, snapshot.InvalidFrames,
 		snapshot.DuplicateFrames, snapshot.AckSendFailures,
 		req.RTTMin, req.RTTMedian, req.RTTP90, req.JitterMs)
@@ -735,6 +741,7 @@ func (s *Server) handlePacketTestReport(w http.ResponseWriter, r *http.Request) 
 		DuplicateFrames:      snapshot.DuplicateFrames,
 		InvalidFrames:        snapshot.InvalidFrames,
 		AckSendFailures:      snapshot.AckSendFailures,
+		AckBufferedBytes:     snapshot.AckBufferedBytes,
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

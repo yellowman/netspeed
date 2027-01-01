@@ -2346,6 +2346,7 @@ const SpeedTest = (function() {
             ['forwardReceived', report.forwardReceived],
             ['acknowledgementsSent', report.acknowledgementsSent],
             ['ackSendFailures', report.ackSendFailures],
+            ['ackBufferedBytes', report.ackBufferedBytes ?? 0],
             ['duplicateFrames', report.duplicateFrames],
             ['invalidFrames', report.invalidFrames]
         ];
@@ -2670,6 +2671,37 @@ const SpeedTest = (function() {
         }
     }
 
+    // A data channel send only submits to SCTP. Finish on the last
+    // unique echo, or wait for quiet after progress with an absolute cap.
+    function waitForPacketReplies(dc, state, tcp, signal) {
+        return new Promise((resolve, reject) => {
+            let idle, hard;
+            function finish(outcome) {
+                clearTimeout(idle);
+                clearTimeout(hard);
+                state.notify = dc.onbufferedamountlow = dc.onclose = dc.onerror = null;
+                signal?.removeEventListener('abort', abort);
+                if (outcome === 'aborted') reject(new DOMException('Aborted', 'AbortError'));
+                else resolve(outcome);
+            }
+            function abort() { finish('aborted'); }
+            function progress() {
+                if (state.complete()) return finish('acknowledged');
+                if (dc.readyState !== 'open') return finish('interrupted');
+                if (!tcp) {
+                    clearTimeout(idle);
+                    idle = setTimeout(() => finish('quiet'), CONFIG.packetLossExtraWait);
+                }
+            }
+            if (signal?.aborted) return abort();
+            signal?.addEventListener('abort', abort, { once: true });
+            hard = setTimeout(() => finish('deadline'), tcp ? 1500 : 2 * CONFIG.packetLossExtraWait);
+            dc.onclose = dc.onerror = () => finish('interrupted');
+            state.notify = dc.onbufferedamountlow = progress;
+            progress();
+        });
+    }
+
     /**
      * Run an exact 1,200-byte WebRTC packet test and reconcile client ACKs with
      * the daemon's authoritative forward-path counters before accepting it.
@@ -2679,6 +2711,11 @@ const SpeedTest = (function() {
         let dc = null;
         let actualSent = 0;
         let acknowledgementCount = 0;
+        const acknowledgements = new Map();
+        const state = { complete: () => acknowledgements.size === actualSent };
+        let sendFailures = 0;
+        let completion = 'interrupted';
+        results.lossPattern = null;
         let testId, ice, path;
         let reported = false;
 
@@ -2697,43 +2734,50 @@ const SpeedTest = (function() {
             ({ pc, dc, testId } = path);
 
             const sendTimes = new Map();
-            const acknowledgements = new Map();
+            const tcp = path.name === 'turn-tcp';
+            const count = tcp ? 8 : CONFIG.packetLossPackets;
             const rttSamples = [];
             dc.onmessage = event => {
                 try {
                     const frame = decodePacketFrame(event.data);
                     if (!frame.acknowledgement || !sendTimes.has(frame.sequence) || acknowledgements.has(frame.sequence)) return;
                     acknowledgements.set(frame.sequence, frame);
-                    const rtt = Date.now() - sendTimes.get(frame.sequence);
+                    const rtt = performance.now() - sendTimes.get(frame.sequence);
+                    state.notify?.();
                     if (Number.isFinite(rtt) && rtt > 0 && rtt < 30000) rttSamples.push(rtt);
                 } catch (err) {
                     console.warn('Ignoring invalid packet-loss acknowledgement:', err.message);
                 }
             };
 
-            for (let attempt = 0; attempt < CONFIG.packetLossPackets; attempt++) {
+            for (let attempt = 0; attempt < count; attempt++) {
+                if (attempt) await sleep(CONFIG.packetLossInterval);
                 if (abortController?.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-                const sentAt = Date.now();
-                // Number only successfully submitted probes. A local send
-                // failure is not network loss and must not create a sequence
-                // hole in the loss-pattern analysis.
+                if (dc.readyState !== 'open') throw new Error('Packet channel closed during measurement');
+                if (dc.bufferedAmount >= 64 * PACKET_FRAME_SIZE) {
+                    completion = 'backlog';
+                    throw new Error('Packet sender backlog exceeded 64 frames');
+                }
                 const sequence = actualSent;
+                const sentAt = performance.now();
                 try {
-                    dc.send(encodePacketFrame(sequence, sentAt, false, 0));
-                    sendTimes.set(sequence, sentAt);
-                    actualSent++;
-                } catch (_) {
-                    // A send failure is not counted as an on-wire probe.
+                    dc.send(encodePacketFrame(sequence, Date.now(), false, 0));
+                } catch (error) {
+                    sendFailures++;
+                    completion = 'send-failed';
+                    throw error;
                 }
-                if (callbacks.onPacketLossProgress) {
-                    callbacks.onPacketLossProgress(attempt + 1, CONFIG.packetLossPackets, acknowledgements.size);
-                }
-                await sleep(CONFIG.packetLossInterval);
+                sendTimes.set(sequence, sentAt);
+                actualSent++;
+                callbacks.onPacketLossProgress?.(actualSent, count, acknowledgements.size);
             }
-            if (actualSent === 0) throw new Error('No exact-size packet probes were sent');
-            await sleep(CONFIG.packetLossExtraWait);
-
+            if (!actualSent) throw new Error('No exact-size packet probes were submitted');
+            completion = await waitForPacketReplies(dc, state, tcp, abortController?.signal);
+            if (completion === 'interrupted') throw new Error('Packet channel closed while awaiting replies');
+            dc.onmessage = null;
             acknowledgementCount = acknowledgements.size;
+            const bufferedBytes = dc.bufferedAmount ?? 0;
+            if (acknowledgementCount < actualSent && bufferedBytes) completion = 'backlog';
             const transactionLoss = calculateLossPercent(actualSent, acknowledgementCount);
             const cleanedRTT = cleanMeasurements(rttSamples);
             const rttStats = {
@@ -2765,7 +2809,8 @@ const SpeedTest = (function() {
                     testId,
                     sent: actualSent,
                     received: acknowledgementCount,
-                    lossPercent: transactionLoss,
+                    transportProtocol: reliable ? 'turn-tcp' : path.name,
+                    lossPercent: reliable ? null : transactionLoss,
                     rttMinMs: rttStats.min,
                     rttMedianMs: rttStats.median,
                     rttP90Ms: rttStats.p90,
@@ -2795,6 +2840,11 @@ const SpeedTest = (function() {
                 path: reliable ? 'turn-tcp' : path.name,
                 deliveryTransport: reliable ? 'tcp' : 'udp',
                 fallbackReason: ice.direct.reason,
+                submitted: actualSent,
+                sendFailures,
+                bufferedBytes,
+                ackBufferedBytes: report.ackBufferedBytes ?? 0,
+                completion,
                 sent: actualSent,
                 received: acknowledgementCount,
                 lossPercent: transactionLoss,
@@ -2814,12 +2864,19 @@ const SpeedTest = (function() {
                 jitterMs,
                 testId
             };
-            if (reliable) {
+            if (result.ackSendFailures) result.completion = 'ack-send-failed';
+            else if (result.ackBufferedBytes && acknowledgementCount < acknowledgementsSent) result.completion = 'backlog';
+            if (reliable || !['acknowledged', 'quiet'].includes(result.completion)) {
                 result.unavailable = true;
-                result.reason = `TURN over TCP returned ${acknowledgementCount} of ${actualSent} acknowledgements. TCP retransmissions can hide packet loss.`;
+                if (reliable) {
+                    result.connectivity = acknowledgementCount ? 'verified' : 'unverified';
+                    result.reason = 'TURN/TCP connectivity ' + result.connectivity + ' (' + acknowledgementCount +
+                        '/' + actualSent + ' replies). TCP retransmissions can hide packet loss.';
+                } else {
+                    result.reason = 'Packet test incomplete: ' + result.completion;
+                }
                 result.lossPercent = result.transactionLossPercent = null;
                 result.forwardLossPercent = result.reverseAcknowledgementLossPercent = null;
-                result.deliveryTransport = 'tcp';
             } else {
                 results.lossPattern = analyzeLossPattern(actualSent, acknowledgements);
             }
@@ -2831,11 +2888,16 @@ const SpeedTest = (function() {
             const result = unavailablePacketResult(
                 err?.message || 'WebRTC packet test failed',
                 actualSent,
-                acknowledgementCount,
+                acknowledgements.size,
                 testId
             );
+            Object.assign(result, { submitted: actualSent, sendFailures, completion, bufferedBytes: dc?.bufferedAmount ?? 0 });
             if (ice) result.ice = ice;
-            if (path) result.path = path.name;
+            if (path) {
+                result.path = path.name;
+                result.deliveryTransport = path.name === 'turn-tcp' ? 'tcp' : 'udp';
+                if (path.name === 'turn-tcp') result.connectivity = 'unverified';
+            }
             results.packetLoss = result;
             if (callbacks.onError) callbacks.onError('packetLoss', null, null, err);
             return result;

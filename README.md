@@ -421,10 +421,21 @@ build without it or `--no-packet-loss` to skip the stage on either CLI.
    request short-lived credentials from `/api/turn/credentials`. A false
    `turnRelayConfigured` in `/meta` skips this fallback. Direct testing still
    works with `-embedded-turn=false` and no external relay.
-3. **TURN over TCP** can verify delivery if UDP is blocked. TCP can hide
-   loss, so the clients leave loss percentages null. The C client needs a
+3. **TURN over TCP** checks connectivity with eight probes when UDP is
+   blocked. One validated reply and consistent daemon counters verify the
+   round trip. TCP can hide loss, so all loss percentages stay null.
+   The C client needs a
    TCP-capable libdatachannel backend such as libnice for this step. The
    pinned libjuice build supports direct UDP and TURN over UDP.
+
+UDP tests submit 1,000 messages at 10 ms intervals. All paths finish on
+the last unique reply. With replies missing, TCP waits up to 1.5 seconds
+after the last submission. UDP allows three seconds of quiet and a maximum
+of six seconds. Local submission failures, unresolved queues, and a still
+active stream at the deadline leave loss unavailable. The JSON fields
+`submitted`, `forwardReceived`, `acknowledgementsSent`, `received` and
+`completion` show each stage. A submission is acceptance by the data
+channel. Only the peer can confirm delivery.
 
 See the [three-host NAT test and capture analysis](tests/nat/README.md) for path verification.
 

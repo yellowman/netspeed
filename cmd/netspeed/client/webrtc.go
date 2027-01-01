@@ -46,25 +46,27 @@ type signalingResponse struct {
 }
 
 type packetTestReportRequest struct {
-	TestID      string  `json:"testId"`
-	Sent        int     `json:"sent"`
-	Received    int     `json:"received"`
-	LossPercent float64 `json:"lossPercent"`
-	RTTMin      float64 `json:"rttMinMs"`
-	RTTMedian   float64 `json:"rttMedianMs"`
-	RTTP90      float64 `json:"rttP90Ms"`
-	JitterMs    float64 `json:"jitterMs"`
+	TransportProtocol string   `json:"transportProtocol"`
+	TestID            string   `json:"testId"`
+	Sent              int      `json:"sent"`
+	Received          int      `json:"received"`
+	LossPercent       *float64 `json:"lossPercent"`
+	RTTMin            float64  `json:"rttMinMs"`
+	RTTMedian         float64  `json:"rttMedianMs"`
+	RTTP90            float64  `json:"rttP90Ms"`
+	JitterMs          float64  `json:"jitterMs"`
 }
 
 type packetTestReportResponse struct {
-	OK                   bool `json:"ok"`
-	ProtocolVersion      int  `json:"protocolVersion"`
-	FrameSizeBytes       int  `json:"frameSizeBytes"`
-	ForwardReceived      int  `json:"forwardReceived"`
-	AcknowledgementsSent int  `json:"acknowledgementsSent"`
-	DuplicateFrames      int  `json:"duplicateFrames"`
-	InvalidFrames        int  `json:"invalidFrames"`
-	AckSendFailures      int  `json:"ackSendFailures"`
+	AckBufferedBytes     uint64 `json:"ackBufferedBytes"`
+	OK                   bool   `json:"ok"`
+	ProtocolVersion      int    `json:"protocolVersion"`
+	FrameSizeBytes       int    `json:"frameSizeBytes"`
+	ForwardReceived      int    `json:"forwardReceived"`
+	AcknowledgementsSent int    `json:"acknowledgementsSent"`
+	DuplicateFrames      int    `json:"duplicateFrames"`
+	InvalidFrames        int    `json:"invalidFrames"`
+	AckSendFailures      int    `json:"ackSendFailures"`
 }
 
 // fetchTURNCredentials gets TURN credentials from the server.
@@ -182,15 +184,28 @@ func (c *Client) reportPacketTest(
 	return report, nil
 }
 
-func waitForContext(ctx context.Context, duration time.Duration) error {
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+// A successful Send is only admission to SCTP. An echo proves delivery
+// even if a transport acknowledgement is still outstanding. With missing
+// echoes, allow a quiet interval after progress, subject to a hard limit.
+func waitForReplies(ctx context.Context, progress, failed <-chan struct{}, complete func() bool, quiet, limit time.Duration) string {
+	idle, hard := time.NewTimer(quiet), time.NewTimer(limit)
+	defer idle.Stop()
+	defer hard.Stop()
+	for !complete() {
+		select {
+		case <-ctx.Done():
+			return "interrupted"
+		case <-failed:
+			return "interrupted"
+		case <-progress:
+			idle.Reset(quiet)
+		case <-idle.C:
+			return "quiet"
+		case <-hard.C:
+			return "deadline"
+		}
 	}
+	return "acknowledged"
 }
 
 func boundedCount(value, maximum int) int {
@@ -366,6 +381,14 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 	receiveTimes := make(map[uint32]time.Time)
 	acknowledgements := make(map[uint32]protocol.PacketFrame)
 	var packetMu sync.Mutex
+	progress := make(chan struct{}, 1)
+	notify := func() {
+		select {
+		case progress <- struct{}{}:
+		default:
+		}
+	}
+	dataChannel.OnBufferedAmountLow(notify)
 	dataChannel.OnMessage(func(message webrtc.DataChannelMessage) {
 		receivedAt := time.Now()
 		frame, err := protocol.DecodePacketFrame(message.Data)
@@ -384,6 +407,7 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 		acknowledgements[frame.Sequence] = frame
 		receiveTimes[frame.Sequence] = receivedAt
 		packetMu.Unlock()
+		notify()
 	})
 
 	// Register lifecycle callbacks before negotiation. A fast local/relay path
@@ -395,6 +419,7 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 	dataChannel.OnOpen(func() { openOnce.Do(func() { close(opened) }) })
 	iceFailed := make(chan struct{})
 	var failureOnce sync.Once
+	dataChannel.OnClose(func() { failureOnce.Do(func() { close(iceFailed) }) })
 	peerConnection.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		if state == webrtc.ICEConnectionStateFailed || state == webrtc.ICEConnectionStateDisconnected {
 			failureOnce.Do(func() { close(iceFailed) })
@@ -454,23 +479,32 @@ func (c *Client) packetAttempt(ctx context.Context, peerConnection *webrtc.PeerC
 	if !selectedPath(peerConnection, relayed) {
 		return nil, errors.New("unexpected selected ICE path")
 	}
-	const packetCount = 1000
+	tcp := path == "turn-tcp"
+	packetCount, limit := 1000, 6*time.Second
+	result := &PacketLossResult{Path: path, TestID: signaling.TestID, DeliveryTransport: "udp", Unavailable: true}
+	if tcp {
+		packetCount, limit = 8, 1500*time.Millisecond
+		result.DeliveryTransport = "tcp"
+		result.Connectivity = "unverified"
+	}
 	const packetInterval = 10 * time.Millisecond
 	actualSent := 0
 sendLoop:
 	for sequence := 0; sequence < packetCount; sequence++ {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-iceFailed:
-			break sendLoop
-		default:
+		if sequence > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-iceFailed:
+				break sendLoop
+			case <-time.After(packetInterval):
+			}
 		}
-
+		if dataChannel.BufferedAmount() >= 64*protocol.PacketFrameSize {
+			result.Completion = "backlog"
+			break
+		}
 		sentAt := time.Now()
-		// Sequence numbers are contiguous across successfully submitted probes.
-		// A local Send failure is not an on-wire loss and must not leave a hole
-		// that later pattern analysis mistakes for network packet loss.
 		sequenceNumber := uint32(actualSent)
 		packetMu.Lock()
 		sendTimes[sequenceNumber] = sentAt
@@ -479,26 +513,42 @@ sendLoop:
 			packetMu.Lock()
 			delete(sendTimes, sequenceNumber)
 			packetMu.Unlock()
-			continue
+			result.SendFailures++
+			result.Completion = "send-failed"
+			break
 		}
 		actualSent++
 		if c.cfg.OnProgress != nil {
-			c.cfg.OnProgress("packet-loss", sequence+1, packetCount, 0)
-		}
-		if err := waitForContext(ctx, packetInterval); err != nil {
-			return nil, err
+			c.cfg.OnProgress("packet-loss", actualSent, packetCount, 0)
 		}
 	}
-
-	if actualSent == 0 {
-		return &PacketLossResult{Path: path, Unavailable: true, Reason: "no exact-size packet probes were sent"}, nil
+	if actualSent == packetCount {
+		result.Completion = waitForReplies(ctx, progress, iceFailed, func() bool {
+			packetMu.Lock()
+			defer packetMu.Unlock()
+			return len(acknowledgements) == actualSent
+		}, 3*time.Second, limit)
+	} else if result.Completion == "" {
+		result.Completion = "interrupted"
 	}
-	if err := waitForContext(ctx, 3*time.Second); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-
+	result.BufferedBytes = dataChannel.BufferedAmount()
 	packetMu.Lock()
 	ackCount := len(acknowledgements)
+	result.Sent, result.Submitted, result.ForwardSent = actualSent, actualSent, actualSent
+	result.Received, result.AcknowledgementsReceived = ackCount, ackCount
+	if actualSent != packetCount || result.Completion == "interrupted" {
+		packetMu.Unlock()
+		result.Reason = "Packet test incomplete: " + result.Completion
+		return result, nil
+	}
+	if ackCount == actualSent {
+		result.Completion = "acknowledged"
+	} else if result.BufferedBytes > 0 {
+		result.Completion = "backlog"
+	}
 	roundTrips := make([]float64, 0, ackCount)
 	for sequence := range acknowledgements {
 		sentAt, sentOK := sendTimes[sequence]
@@ -525,77 +575,52 @@ sendLoop:
 	}
 
 	if !selectedPath(peerConnection, relayed) {
-		return &PacketLossResult{Path: path, Sent: actualSent, Received: ackCount, Unavailable: true, Reason: "ICE path changed during measurement"}, nil
+		result.Reason = "ICE path changed during measurement"
+		return result, nil
+	}
+	var loss *float64
+	if !tcp {
+		loss = &transactionLoss
 	}
 	report, err := c.reportPacketTest(ctx, packetTestReportRequest{
-		TestID:      signaling.TestID,
-		Sent:        actualSent,
-		Received:    ackCount,
-		LossPercent: transactionLoss,
-		RTTMin:      rttStats.Min,
-		RTTMedian:   rttStats.Median,
-		RTTP90:      rttStats.P90,
-		JitterMs:    jitter,
+		TestID: signaling.TestID, TransportProtocol: path, Sent: actualSent, Received: ackCount,
+		LossPercent: loss, RTTMin: rttStats.Min, RTTMedian: rttStats.Median, RTTP90: rttStats.P90, JitterMs: jitter,
 	})
 	if err != nil {
-		return &PacketLossResult{
-			Path:        path,
-			Sent:        actualSent,
-			Received:    ackCount,
-			Unavailable: true,
-			Reason:      fmt.Sprintf("server packet counters unavailable: %v", err),
-			TestID:      signaling.TestID,
-		}, nil
+		result.Reason = fmt.Sprintf("server packet counters unavailable: %v", err)
+		return result, nil
 	}
-
 	reported = true
 	if err := validatePacketReport(report, actualSent, ackCount); err != nil {
-		return &PacketLossResult{
-			Path:        path,
-			Sent:        actualSent,
-			Received:    ackCount,
-			Unavailable: true,
-			Reason:      fmt.Sprintf("invalid daemon packet counters: %v", err),
-			TestID:      signaling.TestID,
-		}, nil
+		result.Reason = fmt.Sprintf("invalid daemon packet counters: %v", err)
+		return result, nil
 	}
-
-	forwardReceived := report.ForwardReceived
-	acknowledgementsSent := report.AcknowledgementsSent
-	acknowledgementsReceived := ackCount
-	forwardLoss := calculateLossPercent(actualSent, forwardReceived)
-	forwardLossPointer := &forwardLoss
-	var reverseLossPointer *float64
-	if acknowledgementsSent > 0 {
-		reverseLoss := calculateLossPercent(acknowledgementsSent, acknowledgementsReceived)
-		reverseLossPointer = &reverseLoss
+	result.ForwardReceived, result.AcknowledgementsSent = report.ForwardReceived, report.AcknowledgementsSent
+	result.FrameSizeBytes, result.AckBufferedBytes = report.FrameSizeBytes, report.AckBufferedBytes
+	result.DuplicateFrames, result.InvalidFrames = report.DuplicateFrames, report.InvalidFrames
+	result.AckSendFailures = report.AckSendFailures
+	result.RTTStatsMs, result.JitterMs = rttStats, jitter
+	if report.AckSendFailures > 0 {
+		result.Completion = "ack-send-failed"
+	} else if report.AckBufferedBytes > 0 && ackCount < report.AcknowledgementsSent {
+		result.Completion = "backlog"
 	}
-
-	result := &PacketLossResult{
-		Path:                              path,
-		Sent:                              actualSent,
-		Received:                          ackCount,
-		LossPercent:                       transactionLoss,
-		TransactionLossPercent:            transactionLoss,
-		ForwardSent:                       actualSent,
-		ForwardReceived:                   forwardReceived,
-		ForwardLossPercent:                forwardLossPointer,
-		AcknowledgementsSent:              acknowledgementsSent,
-		AcknowledgementsReceived:          acknowledgementsReceived,
-		ReverseAcknowledgementLossPercent: reverseLossPointer,
-		FrameSizeBytes:                    report.FrameSizeBytes,
-		DuplicateFrames:                   report.DuplicateFrames,
-		InvalidFrames:                     report.InvalidFrames,
-		AckSendFailures:                   report.AckSendFailures,
-		RTTStatsMs:                        rttStats,
-		JitterMs:                          jitter,
-		TestID:                            signaling.TestID,
-	}
-	if path == "turn-tcp" {
-		result.Unavailable = true
-		result.Reason = "TURN over TCP can mask packet loss"
-		result.ForwardLossPercent = nil
-		result.ReverseAcknowledgementLossPercent = nil
+	if tcp {
+		if ackCount > 0 {
+			result.Connectivity = "verified"
+		}
+		result.Reason = fmt.Sprintf("TURN/TCP connectivity %s (%d/%d replies). TCP can mask packet loss.", result.Connectivity, ackCount, actualSent)
+	} else if result.Completion != "acknowledged" && result.Completion != "quiet" {
+		result.Reason = "Packet test incomplete: " + result.Completion
+	} else {
+		result.Unavailable = false
+		result.LossPercent, result.TransactionLossPercent = transactionLoss, transactionLoss
+		forward := calculateLossPercent(actualSent, report.ForwardReceived)
+		result.ForwardLossPercent = &forward
+		if report.AcknowledgementsSent > 0 {
+			reverse := calculateLossPercent(report.AcknowledgementsSent, ackCount)
+			result.ReverseAcknowledgementLossPercent = &reverse
+		}
 	}
 	return result, nil
 }

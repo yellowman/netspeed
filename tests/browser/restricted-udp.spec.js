@@ -73,7 +73,7 @@ test('visible Chromium with overdue timers uses real TURN/TCP without scoring UD
     }
     expect(offers).toHaveLength(1);
     expect(result.packetLoss).toMatchObject({
-        sent: 30, path: 'turn-tcp', deliveryTransport: 'tcp', unavailable: true, lossPercent: null,
+        sent: 8, submitted: 8, connectivity: 'verified', path: 'turn-tcp', deliveryTransport: 'tcp', unavailable: true, lossPercent: null,
         transactionLossPercent: null, forwardLossPercent: null, reverseAcknowledgementLossPercent: null,
         ice: { transports: ['udp'], state: 'complete', relayCandidates: 0, errorCodes: [],
             tcpFallback: { transports: ['tcp'] } }

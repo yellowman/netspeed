@@ -87,7 +87,7 @@ def main() -> int:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        for case in (None, "TEST_NO_RELAY", "TEST_DIRECT", "TEST_NO_PAIR", "TEST_SWITCH"):
+        for case in (None, "TEST_NO_RELAY", "TEST_DIRECT", "TEST_NO_PAIR", "TEST_SWITCH", "TEST_BACKLOG", "TEST_SEND_FAIL"):
             completed = subprocess.run(
                 [str(binary), f"http://127.0.0.1:{server.server_port}", TOKEN],
                 text=True,

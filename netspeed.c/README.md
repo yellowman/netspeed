@@ -11,9 +11,14 @@ contract is [`../MEASUREMENT_PROTOCOL_V2.md`](../MEASUREMENT_PROTOCOL_V2.md).
 
 The NetSpeed packet stage starts with direct UDP. If setup fails it can
 obtain credentials and use TURN/UDP. With a libnice backend, TURN/TCP can
-also check delivery but leaves loss percentages null. The pinned libjuice
+check connectivity with eight probes and leaves all loss percentages null. The pinned libjuice
 backend only supports UDP. See `packetLoss.path` and `fallbackReason` in
 JSON. Cloudflare loopback remains relay-only.
+
+On machines with fewer than four online CPUs, the NetSpeed client requests
+four libdatachannel workers when built against 0.24 or newer. Two DTLS
+receive tasks can occupy both default workers while SCTP callbacks wait.
+The client counts each valid reply once, even if its RTT cannot be used.
 
 ## Request sizing
 

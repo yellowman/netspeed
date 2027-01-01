@@ -164,6 +164,13 @@ type RTTStats struct {
 // WebRTC packet test. Sent/Received/LossPercent remain aliases for round-trip
 // transaction loss for compatibility with existing result consumers.
 type PacketLossResult struct {
+	Submitted                         int      `json:"submitted"`
+	SendFailures                      int      `json:"sendFailures"`
+	BufferedBytes                     uint64   `json:"bufferedBytes"`
+	AckBufferedBytes                  uint64   `json:"ackBufferedBytes"`
+	Completion                        string   `json:"completion,omitempty"`
+	Connectivity                      string   `json:"connectivity,omitempty"`
+	DeliveryTransport                 string   `json:"deliveryTransport,omitempty"`
 	Path                              string   `json:"path,omitempty"`
 	FallbackReason                    string   `json:"fallbackReason,omitempty"`
 	Sent                              int      `json:"sent"`
@@ -189,30 +196,7 @@ type PacketLossResult struct {
 
 // MarshalJSON keeps a measured 0% loss distinct from an unavailable test.
 func (r PacketLossResult) MarshalJSON() ([]byte, error) {
-	type packetLossJSON struct {
-		Path                              string   `json:"path,omitempty"`
-		FallbackReason                    string   `json:"fallbackReason,omitempty"`
-		Sent                              int      `json:"sent"`
-		Received                          int      `json:"received"`
-		LossPercent                       *float64 `json:"lossPercent"`
-		TransactionLossPercent            *float64 `json:"transactionLossPercent"`
-		ForwardSent                       int      `json:"forwardSent"`
-		ForwardReceived                   int      `json:"forwardReceived"`
-		ForwardLossPercent                *float64 `json:"forwardLossPercent"`
-		AcknowledgementsSent              int      `json:"acknowledgementsSent"`
-		AcknowledgementsReceived          int      `json:"acknowledgementsReceived"`
-		ReverseAcknowledgementLossPercent *float64 `json:"reverseAcknowledgementLossPercent"`
-		FrameSizeBytes                    int      `json:"frameSizeBytes"`
-		DuplicateFrames                   int      `json:"duplicateFrames"`
-		InvalidFrames                     int      `json:"invalidFrames"`
-		AckSendFailures                   int      `json:"ackSendFailures"`
-		RTTStatsMs                        RTTStats `json:"rttStatsMs"`
-		JitterMs                          float64  `json:"jitterMs"`
-		TestID                            string   `json:"testId,omitempty"`
-		Unavailable                       bool     `json:"unavailable,omitempty"`
-		Reason                            string   `json:"reason,omitempty"`
-	}
-
+	type packetLossJSON PacketLossResult
 	var transactionLoss *float64
 	forwardLoss := r.ForwardLossPercent
 	reverseLoss := r.ReverseAcknowledgementLossPercent
@@ -225,20 +209,13 @@ func (r PacketLossResult) MarshalJSON() ([]byte, error) {
 		forwardLoss = nil
 		reverseLoss = nil
 	}
-	return json.Marshal(packetLossJSON{
-		Path: r.Path, FallbackReason: r.FallbackReason,
-		Sent: r.Sent, Received: r.Received, LossPercent: transactionLoss,
-		TransactionLossPercent: transactionLoss,
-		ForwardSent:            r.ForwardSent, ForwardReceived: r.ForwardReceived,
-		ForwardLossPercent:                forwardLoss,
-		AcknowledgementsSent:              r.AcknowledgementsSent,
-		AcknowledgementsReceived:          r.AcknowledgementsReceived,
-		ReverseAcknowledgementLossPercent: reverseLoss,
-		FrameSizeBytes:                    r.FrameSizeBytes, DuplicateFrames: r.DuplicateFrames,
-		InvalidFrames: r.InvalidFrames, AckSendFailures: r.AckSendFailures,
-		RTTStatsMs: r.RTTStatsMs, JitterMs: r.JitterMs, TestID: r.TestID,
-		Unavailable: r.Unavailable, Reason: r.Reason,
-	})
+	r.ForwardLossPercent = forwardLoss
+	r.ReverseAcknowledgementLossPercent = reverseLoss
+	return json.Marshal(struct {
+		packetLossJSON
+		LossPercent            *float64 `json:"lossPercent"`
+		TransactionLossPercent *float64 `json:"transactionLossPercent"`
+	}{packetLossJSON(r), transactionLoss, transactionLoss})
 }
 
 // Summary holds computed summary statistics.

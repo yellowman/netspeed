@@ -133,6 +133,11 @@ typedef struct {
     int duplicate_frames;
     int invalid_frames;
     int ack_send_failures;
+    int send_failures;
+    int buffered_bytes;
+    int ack_buffered_bytes;
+    char completion[24];
+    char connectivity[16];
     rtt_stats_t rtt_stats_ms;
     double jitter_ms;
     char path[16];

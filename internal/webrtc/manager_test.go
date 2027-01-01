@@ -221,6 +221,8 @@ type fakeDataChannel struct {
 	closeCount atomic.Int32
 }
 
+func (channel *fakeDataChannel) BufferedAmount() uint64 { return 0 }
+
 func (channel *fakeDataChannel) Label() string { return channel.label }
 
 func (channel *fakeDataChannel) OnOpen(handler func()) {
@@ -1037,5 +1039,61 @@ func TestEmbeddedPeerAnswer(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no candidate for the embedded peer")
+	}
+}
+
+// Force the exact interleaving where the HTTP report used to observe
+// the inbound probe before its acknowledgement was counted.
+type blockedAckChannel struct {
+	*fakeDataChannel
+	sending chan struct{}
+	release chan struct{}
+}
+
+func (dc *blockedAckChannel) Send(data []byte) error {
+	close(dc.sending)
+	<-dc.release
+	return dc.fakeDataChannel.Send(data)
+}
+
+func (dc *blockedAckChannel) BufferedAmount() uint64 { return protocol.PacketFrameSize }
+
+func TestReportCannotSplitProbeAndAcknowledgement(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		manager := newTestManager(t, nil, nil)
+		peer := newFakePeerConnection(true)
+		session := newSession(manager.ctx, "session", "normal", peer, time.Now)
+		if err := manager.registerSession(session); err != nil {
+			t.Fatal(err)
+		}
+		manager.setupConnectionCallbacks(session)
+		dc := &blockedAckChannel{&fakeDataChannel{label: "packet-loss"}, make(chan struct{}), make(chan struct{})}
+		if fail {
+			dc.sendErr = errors.New("send failed")
+		}
+		peer.emitDataChannel(dc)
+		dc.emitOpen()
+		go dc.emitMessage(protocol.EncodeProbeFrame(1, time.Now().UnixMilli()))
+		<-dc.sending
+		if session.probeMu.TryLock() {
+			session.probeMu.Unlock()
+			close(dc.release)
+			t.Fatal("report can snapshot an unfinished ACK")
+		}
+		done := make(chan PacketLossSnapshot, 1)
+		go func() {
+			report, _ := manager.CompletePacketLossSession("session", "")
+			done <- report
+		}()
+		close(dc.release)
+		report := <-done
+		if report.ForwardReceived != 1 || report.AcknowledgementsSent+report.AckSendFailures != 1 ||
+			(report.AckSendFailures == 1) != fail || report.AckBufferedBytes != protocol.PacketFrameSize {
+			t.Fatalf("split counters: %+v", report)
+		}
+		dc.emitMessage(protocol.EncodeProbeFrame(2, time.Now().UnixMilli()))
+		if got, _, _ := session.GetStats(); got != 1 {
+			t.Fatalf("late probe changed final snapshot: %d", got)
+		}
 	}
 }

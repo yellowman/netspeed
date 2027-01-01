@@ -80,14 +80,15 @@ A complete C build uses libdatachannel's C API for the exact v2 packet test. It:
 3. exchanges SDP at `/api/packet-test/offer`, releases failed sessions via
    `/api/packet-test/cancel` and checks the selected pair before probes and
    again before reporting;
-4. sends 1,000 exact 1,200-byte `NSPL` version-1 probe frames at 10 ms spacing;
+4. submits 1,000 exact 1,200-byte `NSPL` frames over UDP or eight for
+   TURN/TCP connectivity, spaced 10 ms apart, and finishes on replies
+   or the bounded [drain interval](MEASUREMENT_PROTOCOL_V2.md#61-transport-and-semantics);
 5. validates every acknowledgement's magic, version, type, sequence, declared
    length, and deterministic padding;
 6. reports client-observed transaction counters and RTT statistics;
 7. reconciles those values with the daemon's authoritative forward-receive,
    acknowledgement-send, duplicate, invalid-frame, and send-failure counters;
-8. reports transaction loss, forward loss, and reverse-acknowledgement loss as
-   separate values.
+8. reports the three loss values separately for UDP and leaves them null for TCP.
 
 `WEBRTC=no` is an explicit reduced build for platforms or build environments
 without libdatachannel. Throughput and latency remain protocol-v2 compatible,

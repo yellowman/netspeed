@@ -28,6 +28,7 @@ type dataChannel interface {
 	OnClose(func())
 	OnMessage(func(pion.DataChannelMessage))
 	OnError(func(error))
+	BufferedAmount() uint64
 	Send([]byte) error
 	Close() error
 }
@@ -97,6 +98,8 @@ func (p *pionPeerConnection) Close() error {
 type pionDataChannel struct {
 	dc *pion.DataChannel
 }
+
+func (d *pionDataChannel) BufferedAmount() uint64 { return d.dc.BufferedAmount() }
 
 func (d *pionDataChannel) Label() string {
 	return d.dc.Label()

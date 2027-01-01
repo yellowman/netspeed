@@ -878,6 +878,14 @@ static void write_packet_loss(json_writer_t *w, const results_t *results)
     const packet_loss_result_t *packet = &results->packet_loss;
     json_start_object(w);
     json_kv_int(w, "sent", packet->sent);
+    json_kv_int(w, "submitted", packet->sent);
+    json_kv_int(w, "sendFailures", packet->send_failures);
+    json_kv_int(w, "bufferedBytes", packet->buffered_bytes);
+    json_kv_int(w, "ackBufferedBytes", packet->ack_buffered_bytes);
+    if (packet->completion[0]) json_kv_string(w, "completion", packet->completion);
+    if (packet->connectivity[0]) json_kv_string(w, "connectivity", packet->connectivity);
+    if (packet->path[0]) json_kv_string(w, "deliveryTransport",
+                                       strcmp(packet->path, "turn-tcp") == 0 ? "tcp" : "udp");
     json_kv_int(w, "received", packet->received);
     json_key(w, "lossPercent");
     if (packet->unavailable) json_null(w); else json_number(w, packet->loss_percent);
