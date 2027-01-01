@@ -125,9 +125,8 @@ to `bin/netspeed-c` so it can coexist with the Go client.
   --download-chunk-bytes 65536 --download-flush=false \
   http://localhost:8080
 
-# Require a Cloudflare-compatible endpoint's observed default to be random.
-../bin/netspeed-c --provider cloudflare \
-  --download-payload random https://speed.cloudflare.com
+# Measure the public service with its observed payload and framing.
+../bin/netspeed-c --provider cloudflare --quick https://speed.cloudflare.com
 ```
 
 ## HTTP transport controls
@@ -159,9 +158,19 @@ warm-connection support, and result samples preserve the fallback reason.
 Cloudflare mode uses `cloudflare-http-v2`. It behaviorally probes the common
 `/__down?bytes=N` endpoint and treats the same options as requirements on the
 observed provider defaults. It never sends Netspeed-only discriminator query
-keys to force a choice. Idle and loaded latency use dedicated persistent
-libcurl sessions; cold attempts are discarded and reuse evidence is included in
-JSON output.
+keys to force a choice. Leave payload selection on auto for the public service.
+An explicit random requirement rejects its ASCII zero response. The C adapter
+uses the CA bundle in `SSL_CERT_FILE` when set.
+
+Each worker warms its own connection before the shared transfer window opens.
+Idle and loaded probes share a separate connection. JSON records warm samples
+and discarded cold attempts. On HTTP 429 the client stops issuing measurements
+and reports the rate limit.
+
+On `speed.cloudflare.com`, speed and latency work without a TURN service.
+For packet loss, set `--turn-credentials-url` to your credential endpoint.
+If it returns only `username` and `credential`, also supply `--turn-url`
+with the UDP relay address. Use `--no-packet-loss` for an HTTP-only test.
 
 ## Qualification
 

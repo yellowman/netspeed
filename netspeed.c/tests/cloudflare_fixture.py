@@ -28,6 +28,13 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "cloudflare-fixture"
 
+    def setup(self) -> None:
+        super().setup()
+        self.bulk_requests = 0
+        if self.server.mode == "slow-connect":  # type: ignore[attr-defined]
+            # Only the first exchange on a connection exceeds a quick window.
+            time.sleep(1.05)
+
     def log_message(self, *_args: object) -> None:
         return
 
@@ -126,6 +133,20 @@ class Handler(BaseHTTPRequestHandler):
             after_probe = self.server.transport_probe_seen and not is_transport_probe  # type: ignore[attr-defined]
             self.server.download_queries.append(set(query))  # type: ignore[attr-defined]
 
+        if size > CHUNK:
+            if self.server.mode == "rate-limit":  # type: ignore[attr-defined]
+                self.send_error(429)
+                return
+            self.bulk_requests += 1
+            if self.server.mode == "slow-first-byte":  # type: ignore[attr-defined]
+                # A high RTT followed by a fast body should not force small,
+                # latency-bound requests throughout the measured window.
+                time.sleep(0.15)
+            if self.server.mode == "late-data" and self.bulk_requests > 1:  # type: ignore[attr-defined]
+                time.sleep(1.05)
+            with self.server.state_lock:  # type: ignore[attr-defined]
+                ports = self.server.bulk_ports  # type: ignore[attr-defined]
+                ports.setdefault(self.client_address[1], []).append(size)
         # Give request-to-first-byte a stable, non-zero interval.
         time.sleep(0.001)
         self.send_response(200)
@@ -205,8 +226,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        body = b"ok"
+        mode = self.server.mode  # type: ignore[attr-defined]
+        body = b"" if mode == "upload-count" else b"ok"
+        if mode == "upload-count":
+            # Only the final response is evidence about the upload.
+            self.send_response_only(103)
+            self.send_header("CF-Meta-Upload-Bytes", "0")
+            self.end_headers()
         self.send_response(200)
+        if mode == "upload-count":
+            self.send_header("cf-meta-upload-bytes", str(received))
+        elif mode == "upload-mismatch":
+            self.send_header("cf-meta-upload-bytes", str(received - 1))
+        elif mode == "upload-malformed":
+            self.send_header("cf-meta-upload-bytes", str(received) + " trailing")
+        elif mode == "upload-duplicate":
+            self.send_header("cf-meta-upload-bytes", str(received))
+            self.send_header("cf-meta-upload-bytes", str(received))
         self.send_header("Server", "cloudflare")
         self._response_controls(after_probe=True)
         self.send_header("Content-Length", str(len(body)))
@@ -217,6 +253,7 @@ class Handler(BaseHTTPRequestHandler):
 def reset_server(server: ThreadingHTTPServer, mode: str = "normal") -> None:
     with server.state_lock:  # type: ignore[attr-defined]
         server.mode = mode  # type: ignore[attr-defined]
+        server.bulk_ports = {}  # type: ignore[attr-defined]
         server.transport_probe_seen = False  # type: ignore[attr-defined]
         server.download_queries = []  # type: ignore[attr-defined]
         server.upload_requests = 0  # type: ignore[attr-defined]
@@ -359,6 +396,48 @@ def run(binary: str) -> None:
         assert "median=" in fields["Idle RTT"] and "avg=" in fields["Idle RTT"]
         assert "RTT probe" in fields and "Transfer" in fields
         assert "Confidence" not in fields and "Forward loss" not in fields
+
+        # A cold transport must not consume the transfer window. Both
+        # measured workers must use the same socket they calibrated on.
+        quick = ["--provider", "cloudflare", "-q", "-j", "--no-packet-loss", base]
+        reset_server(server, "slow-connect")
+        warmed = invoke(binary, ["-d", *quick])
+        assert warmed["download"]["windowSeconds"] == 0.9
+        assert warmed["download"]["windowBytes"] > 0
+        assert warmed["downloadLoadedLatency"]["available"]
+        ports = server.bulk_ports  # type: ignore[attr-defined]
+        assert len(ports) == 2 and all(len(requests) >= 2 for requests in ports.values()), ports
+        assert sum(requests[0] for requests in ports.values()) == 1024 * 1024
+
+        # The 1.05 s setup delay above is imposed after accept(), so curl
+        # includes it in the first response wait. Isolate sizing from it here.
+        reset_server(server, "slow-first-byte")
+        invoke(binary, ["-d", *quick])
+        ports = server.bulk_ports  # type: ignore[attr-defined]
+        assert len(ports) == 2
+        # 900 ms / 150 ms limits an RTT-bound estimate to six warmup bodies.
+        assert all(len(req) >= 2 and req[1] > req[0] * 6 for req in ports.values()), ports
+
+        # A response completed outside the window must not be mistaken
+        # for measured load when no body bytes arrived inside it.
+        reset_server(server, "late-data")
+        late = expected_runtime_json_failure(binary, ["-d", *quick], "no verified bytes")
+        assert not late["download"]["available"]
+        assert not late["downloadLoadedLatency"]["available"]
+
+        reset_server(server, "rate-limit")
+        limited = expected_runtime_json_failure(binary, quick, "HTTP 429")
+        assert not limited["download"]["available"]
+        assert "skipped" in limited["upload"]["error"]
+        assert server.upload_requests == 0  # type: ignore[attr-defined]
+
+        reset_server(server, "upload-count")
+        counted = invoke(binary, ["-u", *quick])
+        assert counted["upload"]["available"]
+        for mode in ("upload-mismatch", "upload-malformed", "upload-duplicate"):
+            reset_server(server, mode)
+            rejected = expected_runtime_json_failure(binary, ["-u", *quick], "cf-meta-upload-bytes")
+            assert not rejected["upload"]["available"]
 
         # Auto mode is selected only because the response carries a positive
         # Cloudflare fingerprint. The compatibility packet-skip alias remains

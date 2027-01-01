@@ -330,6 +330,76 @@ func TestCClientEmbeddedTURNPacketLoss(t *testing.T) {
 	if packet.AcknowledgementsSent > 0 && packet.ReverseAcknowledgementLossPercent == nil {
 		t.Fatalf("missing reverse acknowledgement loss: %s", output)
 	}
+	t.Run("CloudflareLoopback", func(t *testing.T) {
+		testCloudflareLoopback(t, cClient, daemon.baseURL)
+	})
+}
+
+// The Cloudflare SDK permits the credentials API and relay address to be
+// configured separately. Exercise this with real UDP allocations, offline.
+func testCloudflareLoopback(t *testing.T, binary, base string) {
+	res, err := http.Get(base + "/api/turn/credentials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var creds struct {
+		Username, Credential string
+		Servers              []string
+	}
+	decodeResponse(t, res, http.StatusOK, &creds)
+	var relay string
+	for _, url := range creds.Servers {
+		if strings.HasPrefix(url, "turn:") && !strings.Contains(url, "transport=tcp") {
+			relay = url
+			break
+		}
+	}
+	if relay == "" {
+		t.Fatal("missing embedded UDP relay")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/credentials", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{
+			"username": creds.Username, "credential": creds.Credential,
+		})
+	})
+	mux.HandleFunc("/__down", func(w http.ResponseWriter, r *http.Request) {
+		size, err := strconv.ParseInt(r.URL.Query().Get("bytes"), 10, 64)
+		if err != nil || size < 0 || size > 32<<20 {
+			http.Error(w, "invalid size", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		io.CopyN(w, zeroReader{}, size)
+	})
+	service := httptest.NewServer(mux)
+	defer service.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "--provider", "cloudflare",
+		"--quick", "--json", "--download-only", "--turn-url", relay,
+		"--turn-credentials-url", service.URL+"/credentials", service.URL)
+	cmd.Env = append(cleanEnvironment(), "NETSPEED_TURN_USERNAME=", "NETSPEED_TURN_CREDENTIAL=")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("C Cloudflare loopback: %v: %s", err, out)
+	}
+	var result struct {
+		PacketLoss struct {
+			Available           bool
+			Topology, Transport string
+			Sent, Received      int
+		}
+	}
+	if err := json.Unmarshal(out, &result); err != nil {
+		t.Fatal(err)
+	}
+	p := result.PacketLoss
+	if !p.Available || p.Topology != "turn-loopback" || p.Transport != "webrtc-datachannel-turn-udp" ||
+		p.Sent != 1000 || p.Received <= 0 || p.Received > p.Sent {
+		t.Fatalf("invalid C Cloudflare loopback: %s", out)
+	}
 }
 
 type builtBinaries struct {

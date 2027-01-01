@@ -24,7 +24,9 @@ retains authoritative directional counters.
 
 TURN credentials may be supplied as a Cloudflare Realtime-style `iceServers`
 object, `urls`, or the `server`/`username`/`credential` form. Native clients also
-accept direct TURN options.
+accept direct TURN options. On the public speed test host, the C adapter skips
+credential discovery unless a credential endpoint is configured. It accepts a
+separate `--turn-url` when the endpoint supplies only `username` and `credential`.
 
 ## Native-client Cloudflare HTTP contract v2
 
@@ -110,6 +112,15 @@ Both native adapters report aggregate bytes across concurrent flows divided by
 the bounded load-window duration, not a percentile of individual request rates.
 Calibration traffic and bytes outside that window do not enter the headline.
 
+The C adapter divides the warmup among the same workers that measure throughput.
+It waits for all workers to finish calibration before starting the shared clock.
+Quick mode uses two connections for 900 ms and regular mode uses four for 1.8 s.
+For request sizing only, the C adapter removes first-byte wait from download
+calibration and estimates upload overhead from idle RTT. The resulting estimate
+is capped at four times the warmup rate. Loaded probes start only after observed
+payload progress and are spaced across the remaining window.
+A direction with no validated bytes cannot supply a loaded latency result.
+
 Downloads credit bytes consumed inside the window only after validating the
 complete response. Go uploads use a conservative completed-transfer rule: the
 entire request and successful response must finish before the window deadline.
@@ -122,6 +133,9 @@ Go plans short upload requests (a nominal 250 ms shared-link budget, split
 across workers, with a 64 KiB minimum) to limit that conservative tail loss.
 The C adapter uses libcurl's upload-progress observations, with final transfer
 validation, and retains its `client-observed-complete-body` evidence label.
+When the final response includes `CF-Meta-Upload-Bytes`, the C client also
+requires a single decimal count matching the request size. An HTTP 429 stops
+new measurement requests for the rest of the run.
 
 ## Warm HTTP latency and loaded jitter
 

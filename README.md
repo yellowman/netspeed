@@ -764,9 +764,10 @@ without it the measurement is explicitly unavailable.
 
 ```sh
 netspeed --provider auto --server https://speed.cloudflare.com
-# Continue only if the provider-default body is demonstrably random.
+netspeed-c --provider cloudflare --quick https://speed.cloudflare.com
+# Require a random default payload on a compatible server that offers one.
 netspeed --provider cloudflare --download-payload random \
-  --server https://speed.cloudflare.com
+  --server https://example.test
 netspeed --provider cloudflare --server https://example.test \
   --turn-credentials-url https://example.test/turn-credentials
 netspeed-c --provider cloudflare --server https://example.test \

@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,6 +31,8 @@
 #define CF_CAPTURE_BUDGET (64U * 1024U)
 #define CF_CAPTURE_RANGES 4
 #define CF_MAX_PROTOCOLS 4
+#define CF_MAX_WORKERS 4
+#define CF_RATE_LIMIT "HTTP 429: service rate limit reached"
 #define CF_MAX_RESPONSE_BODY (1024U * 1024U)
 #define CF_LATENCY_ATTEMPTS 4
 #define CF_SERVER_TIMING_MIN_MS 0.01
@@ -63,6 +66,7 @@ typedef struct {
     bool insecure;
     long timeout_ms;
     double deadline;
+    atomic_bool *rate_limited;
 } cf_options;
 
 typedef struct {
@@ -96,6 +100,9 @@ typedef struct {
 typedef struct {
     long status;
     int64_t content_length;
+    int64_t upload_bytes;
+    bool upload_bytes_present;
+    bool invalid_upload_bytes;
     int64_t chunk_bytes;
     bool chunk_bytes_header_present;
     bool invalid_chunk_bytes_header;
@@ -116,12 +123,14 @@ typedef struct {
     bool connection_reused;
     double request_to_first_byte_ms;
     double total_ms;
+    double pretransfer_ms;
 } cf_response;
 
 typedef struct {
     CURL *easy;
     const cf_options *options;
     char error[CURL_ERROR_SIZE];
+    struct load_state *load;
     double window_until;
     bool window_upload;
     uint64_t window_bytes;
@@ -218,10 +227,17 @@ typedef struct {
     char reason[192];
 } packet_result;
 
-typedef struct {
+typedef struct load_state {
     const cf_options *options;
     const cf_transport *transport;
     bool upload;
+    size_t warmup_bytes;
+    double warmup_mbps, planned_mbps;
+    double idle_ms;
+    int ready, finished;
+    bool released;
+    bool has_bytes;
+    pthread_cond_t changed;
     size_t bytes;
     double started, until, last_progress;
     uint64_t completed;
@@ -232,9 +248,8 @@ typedef struct {
 } load_state;
 
 typedef struct {
-    const cf_options *options;
     const cf_transport *transport;
-    cf_http_session http;
+    cf_http_session *http;
     int warmup_requests;
     int discarded_cold_attempts;
     int server_timing_adjusted_samples;
@@ -364,12 +379,23 @@ static bool header_has_directive(const char *value, const char *target)
     return false;
 }
 
-static bool host_is_cloudflare(const char *server)
+/* Compare only the authority host, never a path or a query parameter. */
+static bool cloudflare_host(const char *server, bool public_speed_only)
 {
-    return server &&
-           (contains_ci(server, "speed.cloudflare.com") ||
-            contains_ci(server, ".cloudflare.com") ||
-            contains_ci(server, ".cloudflare.net"));
+    const char *host = strstr(server, "://");
+    if (!host) return false;
+    host += 3;
+    size_t len = strcspn(host, "/?#");
+    const char *at = memchr(host, '@', len);
+    if (at) host = at + 1;
+    len = strcspn(host, ":/?#");
+    if (len && host[len - 1] == '.') len--;
+    if (public_speed_only)
+        return len == strlen("speed.cloudflare.com") &&
+               !strncasecmp(host, "speed.cloudflare.com", len);
+    size_t suffix = strlen(".cloudflare.com");
+    return len > suffix && (!strncasecmp(host + len - suffix, ".cloudflare.com", suffix) ||
+                            !strncasecmp(host + len - suffix, ".cloudflare.net", suffix));
 }
 
 static bool has_netspeed_marker(const char *document)
@@ -600,6 +626,11 @@ static size_t cf_header_callback(char *pointer, size_t size, size_t count,
     if (!length) {
         return 0;
     }
+    /* CONNECT and informational responses can precede the final headers. */
+    if (length >= 5 && memcmp(pointer, "HTTP/", 5) == 0) {
+        response_init(state->response);
+        return length;
+    }
     if (length >= 4096) {
         return 0;
     }
@@ -615,6 +646,12 @@ static size_t cf_header_callback(char *pointer, size_t size, size_t count,
     cf_response *response = state->response;
     if (strcasecmp(line, "Content-Length") == 0) {
         (void)parse_nonnegative_int64(value, &response->content_length);
+    } else if (strcasecmp(line, "cf-meta-upload-bytes") == 0) {
+        if (response->upload_bytes_present || !*value ||
+            strspn(value, "0123456789") != strlen(value) ||
+            !parse_nonnegative_int64(value, &response->upload_bytes))
+            response->invalid_upload_bytes = true;
+        response->upload_bytes_present = true;
     } else if (strcasecmp(line, "Content-Encoding") == 0) {
         if (!append_header_value(response->content_encoding,
                                  sizeof(response->content_encoding), value)) {
@@ -790,6 +827,16 @@ static void cf_http_session_cleanup(cf_http_session *session)
     }
 }
 
+/* libcurl does not apply the curl command's CA environment overrides. */
+static void configure_tls(CURL *easy, const cf_options *options)
+{
+    const char *ca = getenv("SSL_CERT_FILE");
+    if (ca && *ca)
+        curl_easy_setopt(easy, CURLOPT_CAINFO, ca);
+    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, options->insecure ? 0L : 1L);
+    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, options->insecure ? 0L : 2L);
+}
+
 static const char *http_protocol_name(long version)
 {
     switch (version) {
@@ -797,11 +844,11 @@ static const char *http_protocol_name(long version)
         return "HTTP/1.0";
     case CURL_HTTP_VERSION_1_1:
         return "HTTP/1.1";
-#ifdef CURL_HTTP_VERSION_2_0
+#if LIBCURL_VERSION_NUM >= 0x072100
     case CURL_HTTP_VERSION_2_0:
         return "HTTP/2";
 #endif
-#ifdef CURL_HTTP_VERSION_3
+#if LIBCURL_VERSION_NUM >= 0x074200
     case CURL_HTTP_VERSION_3:
         return "HTTP/3";
 #endif
@@ -819,6 +866,15 @@ static int track_window_progress(void *opaque, curl_off_t download_total,
     cf_http_session *session = opaque;
     if (session->window_until > 0 && mono() < session->window_until) {
         curl_off_t bytes = session->window_upload ? uploaded : downloaded;
+        if (bytes > 0 && !session->window_bytes && session->load) {
+            load_state *state = session->load;
+            pthread_mutex_lock(&state->mutex);
+            if (!state->has_bytes) {
+                state->has_bytes = true;
+                pthread_cond_broadcast(&state->changed);
+            }
+            pthread_mutex_unlock(&state->mutex);
+        }
         if (bytes > 0) session->window_bytes = (uint64_t)bytes;
     }
     return 0;
@@ -845,6 +901,10 @@ static int cf_http_request(cf_http_session *session, const char *method,
         return CF_ERROR;
     }
     response_init(response);
+    if (atomic_load(session->options->rate_limited)) {
+        snprintf(session->error, sizeof(session->error), "%s", CF_RATE_LIMIT);
+        return CF_ERROR;
+    }
     if (session->options->deadline > 0 && mono() >= session->options->deadline) {
         snprintf(session->error, sizeof(session->error), "%s", "test timeout expired");
         return CF_ERROR;
@@ -895,10 +955,7 @@ static int cf_http_request(cf_http_session *session, const char *method,
     curl_easy_setopt(easy, CURLOPT_MAXCONNECTS, 1L);
     curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity");
     curl_easy_setopt(easy, CURLOPT_HTTP_CONTENT_DECODING, 0L);
-    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER,
-                     session->options->insecure ? 0L : 1L);
-    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST,
-                     session->options->insecure ? 0L : 2L);
+    configure_tls(easy, session->options);
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, cf_write_callback);
     curl_easy_setopt(easy, CURLOPT_WRITEDATA, &write_state);
     curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, cf_header_callback);
@@ -923,6 +980,7 @@ static int cf_http_request(cf_http_session *session, const char *method,
     curl_easy_getinfo(easy, CURLINFO_TOTAL_TIME, &total);
     response->request_to_first_byte_ms = (first_byte - pretransfer) * 1000.0;
     response->total_ms = total * 1000.0;
+    response->pretransfer_ms = pretransfer * 1000.0;
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response->status);
     curl_easy_getinfo(easy, CURLINFO_NUM_CONNECTS, &response->new_connections);
     response->connection_reused = response->new_connections == 0;
@@ -943,6 +1001,13 @@ static int cf_http_request(cf_http_session *session, const char *method,
 
     curl_slist_free_all(headers);
     free(url);
+    /* Do not send more probes or start another direction after a 429.
+     * The error page can itself violate a zero-byte probe's size limit. */
+    if (response->status == 429) {
+        atomic_store(session->options->rate_limited, true);
+        snprintf(session->error, sizeof(session->error), "%s", CF_RATE_LIMIT);
+        return CF_ERROR;
+    }
     if (curl_status != CURLE_OK || write_state.overflow) {
         if (!session->error[0]) {
             snprintf(session->error, sizeof(session->error), "%s",
@@ -982,8 +1047,7 @@ static int http_get_buffer(const cf_options *options, const char *url,
     curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, remaining_timeout_ms(options));
     curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity");
     curl_easy_setopt(easy, CURLOPT_HTTP_CONTENT_DECODING, 0L);
-    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, options->insecure ? 0L : 1L);
-    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, options->insecure ? 0L : 2L);
+    configure_tls(easy, options);
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, write_buf);
     curl_easy_setopt(easy, CURLOPT_WRITEDATA, body);
     if (headers_output) {
@@ -1254,42 +1318,36 @@ static int parse_provider(cf_options *options, int *argc, char ***argv)
     return 0;
 }
 
-static int probe_provider(const cf_options *options, bool *netspeed,
+static int probe_provider(cf_http_session *session, bool *netspeed,
                           bool *incompatible, bool *cloudflare)
 {
     *netspeed = false;
     *incompatible = false;
     *cloudflare = false;
 
-    cf_http_session session;
-    cf_http_session_init(&session, options);
-    if (!session.easy) {
-        return -1;
-    }
+    const cf_options *options = session->options;
     buffer body = {0};
     cf_response response;
-    int status = cf_http_request(&session, "GET", "/meta", NULL, 0, -1,
+    int status = cf_http_request(session, "GET", "/meta", NULL, 0, -1,
                                  &body, CF_MAX_RESPONSE_BODY, NULL, &response);
     if (status == CF_OK && has_netspeed_marker(body.data)) {
         *netspeed = strstr(body.data, "\"measurementProtocolVersion\":2") != NULL ||
                     strstr(body.data, "\"measurementApiVersion\":2") != NULL;
         *incompatible = !*netspeed;
         free(body.data);
-        cf_http_session_cleanup(&session);
         return 0;
     }
     free(body.data);
     memset(&body, 0, sizeof(body));
 
-    status = cf_http_request(&session, "GET", "/__down",
+    status = cf_http_request(session, "GET", "/__down",
                              "?bytes=0&compat=1", 0, 0, &body, 1, NULL,
                              &response);
     if (status == CF_OK) {
-        *cloudflare = host_is_cloudflare(options->server) ||
+        *cloudflare = cloudflare_host(options->server, false) ||
                       response.cloudflare_fingerprint;
     }
     free(body.data);
-    cf_http_session_cleanup(&session);
     return status == CF_OK ? 0 : -1;
 }
 
@@ -1484,9 +1542,10 @@ static int verify_identity(const cf_response *response, char *error,
     return CF_OK;
 }
 
-static int probe_transport(const cf_options *options, cf_transport *transport,
+static int probe_transport(cf_http_session *session, cf_transport *transport,
                            char *error, size_t error_capacity)
 {
+    const cf_options *options = session->options;
     memset(transport, 0, sizeof(*transport));
     snprintf(transport->capability_source,
              sizeof(transport->capability_source), "%s", "behavioral-probe");
@@ -1526,25 +1585,17 @@ static int probe_transport(const cf_options *options, cf_transport *transport,
     char query[96];
     snprintf(query, sizeof(query), "?bytes=%u&id=%" PRId64,
              CF_TRANSPORT_PROBE_BYTES, (int64_t)(mono() * 1000000000.0));
-    cf_http_session session;
-    cf_http_session_init(&session, options);
-    if (!session.easy) {
-        snprintf(error, error_capacity, "%s", "failed to initialize HTTP transport probe");
-        return CF_ERROR;
-    }
     distributed_capture capture;
     capture_init(&capture, CF_TRANSPORT_PROBE_BYTES);
     cf_response response;
-    int status = cf_http_request(&session, "GET", transport->download_path,
+    int status = cf_http_request(session, "GET", transport->download_path,
                                  query, 0, CF_TRANSPORT_PROBE_BYTES, NULL, 0,
                                  &capture, &response);
     if (status != CF_OK) {
         snprintf(error, error_capacity, "Cloudflare transport probe failed: %s",
-                 session.error[0] ? session.error : "network error");
-        cf_http_session_cleanup(&session);
+                 session->error[0] ? session->error : "network error");
         return status;
     }
-    cf_http_session_cleanup(&session);
     if (response.status / 100 != 2) {
         snprintf(error, error_capacity,
                  "Cloudflare transport probe returned HTTP %ld", response.status);
@@ -1771,8 +1822,8 @@ static int verify_latency(const cf_response *response,
 
 static int transfer_once_session(cf_http_session *session,
                                  const cf_transport *transport, bool upload,
-                                 size_t bytes, double *mbps, char *error,
-                                 size_t error_capacity)
+                                 size_t bytes, double *mbps, double *planned_mbps,
+                                 char *error, size_t error_capacity)
 {
     char query[128];
     snprintf(query, sizeof(query), "?bytes=%zu&id=%" PRId64, bytes,
@@ -1804,6 +1855,12 @@ static int transfer_once_session(cf_http_session *session,
                      response.status);
             return CF_PROTOCOL_ERROR;
         }
+        if (response.invalid_upload_bytes ||
+            (response.upload_bytes_present && response.upload_bytes != (int64_t)bytes)) {
+            snprintf(error, error_capacity,
+                     "invalid or mismatched CF-Meta-Upload-Bytes (expected %zu)", bytes);
+            return CF_PROTOCOL_ERROR;
+        }
     } else {
         status = verify_download(&response, &capture, bytes, transport,
                                  error, error_capacity);
@@ -1813,47 +1870,55 @@ static int transfer_once_session(cf_http_session *session,
         snprintf(error, error_capacity, "%s", "transfer duration was not positive");
         return CF_PROTOCOL_ERROR;
     }
-    *mbps = (double)bytes * 8.0 / response.total_ms / 1000.0;
+    /* Exclude DNS, TCP, TLS and proxy setup from calibration. */
+    double elapsed = response.total_ms;
+    if (planned_mbps) {
+        if (elapsed > response.pretransfer_ms) elapsed -= response.pretransfer_ms;
+        /* A small warmup can spend most of its time waiting for the first
+         * byte. Using that wait as body time creates a flood of short requests.
+         * For POST the first byte follows the body, so use idle RTT instead.
+         * Bound the extrapolation for responses delivered in a single burst.
+         * This estimate only selects request sizes, never a reported rate. */
+        double overhead = upload ? session->load->idle_ms : response.request_to_first_byte_ms;
+        double body_ms = fmax(elapsed / 4.0, elapsed - fmax(0, overhead));
+        *planned_mbps = (double)bytes * 8.0 / body_ms / 1000.0;
+    }
+    *mbps = (double)bytes * 8.0 / elapsed / 1000.0;
     return CF_OK;
 }
 
-static int transfer_once(const cf_options *options,
-                         const cf_transport *transport, bool upload,
-                         size_t bytes, double *mbps, char *error,
-                         size_t error_capacity)
-{
-    cf_http_session session;
-    cf_http_session_init(&session, options);
-    if (!session.easy) {
-        snprintf(error, error_capacity, "%s", "failed to initialize HTTP transfer");
-        return CF_ERROR;
-    }
-    int status = transfer_once_session(&session, transport, upload, bytes,
-                                       mbps, error, error_capacity);
-    cf_http_session_cleanup(&session);
-    return status;
-}
-
+/* Each worker keeps its easy handle through warmup and the timed run.
+ * All workers wait for the same start, including the latency warmup. */
 static void *load_worker(void *opaque)
 {
-    load_state *state = opaque;
-    cf_http_session session;
-    cf_http_session_init(&session, state->options);
-    session.window_until = state->until;
-    if (!session.easy) {
-        pthread_mutex_lock(&state->mutex);
+    cf_http_session *session = opaque;
+    load_state *state = session->load;
+    char message[256] = {0};
+    double estimate = 0, planned = 0;
+    session->window_until = 0;
+    int status = transfer_once_session(session, state->transport, state->upload,
+                                       state->warmup_bytes, &estimate, &planned,
+                                       message, sizeof(message));
+    pthread_mutex_lock(&state->mutex);
+    if (status != CF_OK && !state->failed) {
         state->failed = true;
-        snprintf(state->error, sizeof(state->error), "%s",
-                 "failed to initialize throughput worker");
-        pthread_mutex_unlock(&state->mutex);
-        return NULL;
+        snprintf(state->error, sizeof(state->error), "warmup transfer failed: %.220s", message);
     }
-    while (mono() < state->until) {
+    state->warmup_mbps += estimate;
+    state->planned_mbps += planned;
+    state->ready++;
+    pthread_cond_broadcast(&state->changed);
+    while (!state->released)
+        pthread_cond_wait(&state->changed, &state->mutex);
+    bool run = !state->failed;
+    session->window_until = state->until;
+    pthread_mutex_unlock(&state->mutex);
+    while (run && mono() < state->until) {
         double mbps = 0;
         char error[256] = {0};
-        int status = transfer_once_session(&session, state->transport,
-                                           state->upload, state->bytes,
-                                           &mbps, error, sizeof(error));
+        status = transfer_once_session(session, state->transport,
+                                       state->upload, state->bytes,
+                                       &mbps, NULL, error, sizeof(error));
         if (status != CF_OK) {
             pthread_mutex_lock(&state->mutex);
             state->failed = true;
@@ -1864,7 +1929,7 @@ static void *load_worker(void *opaque)
         pthread_mutex_lock(&state->mutex);
         /* Count bytes observed inside the common window, accepting them only
          * after the full transfer has passed its response contract. */
-        state->completed += session.window_bytes;
+        state->completed += session->window_bytes;
         if (state->options->progress) {
             double now = mono();
             if (now - state->last_progress >= 0.1) {
@@ -1884,7 +1949,10 @@ static void *load_worker(void *opaque)
         pthread_mutex_unlock(&state->mutex);
         if (failed) break;
     }
-    cf_http_session_cleanup(&session);
+    pthread_mutex_lock(&state->mutex);
+    state->finished++;
+    pthread_cond_broadcast(&state->changed);
+    pthread_mutex_unlock(&state->mutex);
     return NULL;
 }
 
@@ -1959,12 +2027,12 @@ static int latency_attempt(cf_latency_session *session, const char *during,
              "?bytes=0&during=%s&id=%" PRId64 "&seq=%d&attempt=%d",
              during, (int64_t)(mono() * 1000000000.0), sequence, attempt);
     cf_response response;
-    int status = cf_http_request(&session->http, "GET",
+    int status = cf_http_request(session->http, "GET",
                                  session->transport->latency_path, query, 0, 0,
                                  NULL, 0, NULL, &response);
     if (status != CF_OK) {
         snprintf(error, error_capacity, "%s",
-                 session->http.error[0] ? session->http.error
+                 session->http->error[0] ? session->http->error
                                         : "latency request failed");
         return status;
     }
@@ -1994,22 +2062,6 @@ static int latency_attempt(cf_latency_session *session, const char *during,
     return CF_OK;
 }
 
-static int latency_session_init(cf_latency_session *session,
-                                const cf_options *options,
-                                const cf_transport *transport)
-{
-    memset(session, 0, sizeof(*session));
-    session->options = options;
-    session->transport = transport;
-    cf_http_session_init(&session->http, options);
-    return session->http.easy ? CF_OK : CF_ERROR;
-}
-
-static void latency_session_cleanup(cf_latency_session *session)
-{
-    cf_http_session_cleanup(&session->http);
-}
-
 static int latency_prime(cf_latency_session *session, const char *during,
                          char *error, size_t error_capacity)
 {
@@ -2022,10 +2074,14 @@ static int latency_prime(cf_latency_session *session, const char *during,
 }
 
 static int latency_probe(cf_latency_session *session, const char *during,
-                         int sequence, double *milliseconds, char *error,
-                         size_t error_capacity)
+                         int sequence, double until, double *milliseconds,
+                         char *error, size_t error_capacity)
 {
     for (int attempt = 0; attempt < CF_LATENCY_ATTEMPTS; attempt++) {
+        if (until > 0 && mono() >= until) {
+            snprintf(error, error_capacity, "load window ended before a warm latency probe");
+            return CF_ERROR;
+        }
         bool reused = false;
         bool adjusted = false;
         int status = latency_attempt(session, during, sequence, attempt,
@@ -2078,21 +2134,18 @@ static latency_result latency_summary(const doubles *samples,
     return result;
 }
 
-static latency_result idle_latency(const cf_options *options,
+static latency_result idle_latency(cf_http_session *http,
                                    const cf_transport *transport)
 {
     doubles samples = {0};
-    cf_latency_session session;
+    const cf_options *options = http->options;
+    cf_latency_session session = {.transport = transport, .http = http};
     char error[256] = {0};
-    if (latency_session_init(&session, options, transport) != CF_OK) {
-        return latency_summary(&samples, NULL,
-                               "failed to initialize latency session");
-    }
     int status = latency_prime(&session, "idle", error, sizeof(error));
     int count = options->quick ? 5 : 10;
     for (int index = 0; status == CF_OK && index < count; index++) {
         double value = 0;
-        status = latency_probe(&session, "idle", index, &value, error,
+        status = latency_probe(&session, "idle", index, 0, &value, error,
                                sizeof(error));
         if (status == CF_OK && dpush(&samples, value) != 0) {
             status = CF_ERROR;
@@ -2104,81 +2157,85 @@ static latency_result idle_latency(const cf_options *options,
     }
     latency_result result = latency_summary(&samples, &session,
                                             status == CF_OK ? NULL : error);
-    latency_session_cleanup(&session);
     return result;
 }
 
-static speed_result direction(const cf_options *options,
+static speed_result direction(cf_http_session *http, cf_http_session *pool,
                               const cf_transport *transport, bool upload,
-                              latency_result *loaded_latency)
+                              double idle_ms, latency_result *loaded_latency)
 {
+    const cf_options *options = http->options;
     speed_result result = {0};
-    size_t warmup_bytes = upload ? 512U * 1024U : 1024U * 1024U;
-    double estimate = 0;
-    char error[256] = {0};
-    if (transfer_once(options, transport, upload, warmup_bytes, &estimate,
-                      error, sizeof(error)) != CF_OK) {
-        snprintf(result.error, sizeof(result.error),
-                 "warmup transfer failed: %s", error);
+    if (atomic_load(options->rate_limited)) {
+        snprintf(result.error, sizeof(result.error), "skipped after %s", CF_RATE_LIMIT);
+        snprintf(loaded_latency->error, sizeof(loaded_latency->error), "%s", result.error);
         return result;
     }
-
-    if (options->text_mode) {
-        ns_progress_pause();
-        printf(FIELD "%.2f Mbps  bytes=%zu\n", upload ? "Upload warmup" : "Download warmup",
-               estimate, warmup_bytes);
-        ns_progress_resume(upload ? "upload" : "download");
-    }
-
-    int workers = options->quick ? 2 : 4;
+    int workers = options->quick ? 2 : CF_MAX_WORKERS;
     double seconds = options->quick ? 0.9 : 1.8;
-    size_t chunk =
-        (size_t)(estimate * 1000000.0 * seconds / 8.0 / (double)workers);
-    if (chunk < 256U * 1024U) chunk = 256U * 1024U;
-    if (chunk > 32U * 1024U * 1024U) chunk = 32U * 1024U * 1024U;
-
+    size_t warmup_bytes = upload ? 512U * 1024U : 1024U * 1024U;
     const char *condition = upload ? "upload" : "download";
-    cf_latency_session latency;
+    cf_latency_session latency = {.transport = transport, .http = http};
     doubles latency_values = {0};
-    int latency_status = latency_session_init(&latency, options, transport);
-    if (latency_status == CF_OK) {
-        latency_status = latency_prime(&latency, condition, error,
-                                       sizeof(error));
-    }
-
-    double start = mono();
+    char error[256] = {0};
     load_state state = {
         .options = options,
         .transport = transport,
         .upload = upload,
-        .bytes = chunk,
-        .started = start,
-        .last_progress = start,
-        .until = start + seconds,
+        .warmup_bytes = warmup_bytes / (size_t)workers,
+        .idle_ms = idle_ms,
         .mutex = PTHREAD_MUTEX_INITIALIZER,
+        .changed = PTHREAD_COND_INITIALIZER,
     };
-    pthread_t threads[4];
-    bool created[4] = {false};
-    for (int index = 0; index < workers; index++) {
-        if (pthread_create(&threads[index], NULL, load_worker, &state) == 0) {
-            created[index] = true;
-        } else {
-            pthread_mutex_lock(&state.mutex);
-            state.failed = true;
-            snprintf(state.error, sizeof(state.error), "%s",
-                     "failed to create throughput worker");
-            pthread_mutex_unlock(&state.mutex);
-        }
+    pthread_t threads[CF_MAX_WORKERS];
+    int created = 0;
+    for (; created < workers; ++created) {
+        cf_http_session *session = &pool[created];
+        if (!session->easy) cf_http_session_init(session, options);
+        session->load = &state;
+        if (!session->easy || pthread_create(&threads[created], NULL, load_worker, session))
+            break;
     }
 
-    sleep_us(100000);
+    int latency_status = latency_prime(&latency, condition, error, sizeof(error));
+    pthread_mutex_lock(&state.mutex);
+    while (state.ready < created)
+        pthread_cond_wait(&state.changed, &state.mutex);
+    if (created != workers) {
+        state.failed = true;
+        snprintf(state.error, sizeof(state.error), "failed to start throughput worker");
+    }
+    if (options->text_mode && !state.failed) {
+        ns_progress_pause();
+        printf(FIELD "%.2f Mbps  bytes=%zu\n", upload ? "Upload warmup" : "Download warmup",
+               state.warmup_mbps, warmup_bytes);
+        ns_progress_resume(condition);
+    }
+
+    double target = state.planned_mbps * 1000000.0 * seconds / 8.0 / workers;
+    state.bytes = (size_t)fmax(256U * 1024U, fmin(32U * 1024U * 1024U, target));
+    state.started = state.last_progress = mono();
+    state.until = state.started + seconds;
+    state.released = true;
+    pthread_cond_broadcast(&state.changed);
+    /* A thread that is connecting or waiting for its first byte is not
+     * evidence of load. Never score latency on an empty transfer window. */
+    while (!state.has_bytes && state.finished < created && !state.failed)
+        pthread_cond_wait(&state.changed, &state.mutex);
+    bool measuring = state.has_bytes && !state.failed;
+    pthread_mutex_unlock(&state.mutex);
+
     int probes = options->quick ? 4 : 8;
-    for (int index = 0; latency_status == CF_OK && index < probes &&
+    for (int index = 0; measuring && latency_status == CF_OK && index < probes &&
                         mono() < state.until;
          index++) {
         double value = 0;
-        latency_status = latency_probe(&latency, condition, index, &value,
-                                       error, sizeof(error));
+        /* Cover the remaining window evenly. A slow response already
+         * consumed its interval, so do not add a delay after every RTT. */
+        double now = mono();
+        double next = now + fmax(0.040, (state.until - now) / (probes - index));
+        latency_status = latency_probe(&latency, condition, index, state.until,
+                                       &value, error, sizeof(error));
         if (latency_status == CF_OK && dpush(&latency_values, value) != 0) {
             latency_status = CF_ERROR;
             snprintf(error, sizeof(error), "%s",
@@ -2186,37 +2243,40 @@ static speed_result direction(const cf_options *options,
         }
         if (options->progress && latency_status == CF_OK)
             ns_progress_update(upload ? "upload latency" : "download latency", index + 1, probes, value);
-        sleep_us(40000);
+        double wait = next - mono();
+        if (index + 1 == probes || next >= state.until) break;
+        if (latency_status == CF_OK && wait > 0)
+            sleep_us((long)(wait * 1000000.0));
     }
-    for (int index = 0; index < workers; index++) {
-        if (created[index]) pthread_join(threads[index], NULL);
-    }
-
-    if (latency.http.easy) {
-        *loaded_latency = latency_summary(
-            &latency_values, &latency,
-            latency_status == CF_OK ? NULL : error);
-        latency_session_cleanup(&latency);
-    } else {
-        *loaded_latency = latency_summary(
-            &latency_values, NULL, "failed to initialize loaded-latency session");
-    }
-
-    pthread_mutex_lock(&state.mutex);
-    bool failed = state.failed;
-    char worker_error[256];
-    snprintf(worker_error, sizeof(worker_error), "%s", state.error);
-    pthread_mutex_unlock(&state.mutex);
+    for (int index = 0; index < created; index++)
+        pthread_join(threads[index], NULL);
+    for (int index = 0; index < workers; index++)
+        pool[index].load = NULL;
+    pthread_cond_destroy(&state.changed);
     pthread_mutex_destroy(&state.mutex);
-    if (failed) {
+
+    if (atomic_load(options->rate_limited)) {
+        state.failed = true;
+        snprintf(state.error, sizeof(state.error), "%s", CF_RATE_LIMIT);
+    }
+    if (state.failed || !state.completed) {
+        free(latency_values.v);
+        latency_values = (doubles){0};
+        latency.server_timing_adjusted_samples = 0;
+        latency_status = CF_ERROR;
+        snprintf(error, sizeof(error), "no verified throughput during latency probes");
+    }
+    *loaded_latency = latency_summary(&latency_values, &latency,
+                                     latency_status == CF_OK ? NULL : error);
+    if (state.failed) {
         snprintf(result.error, sizeof(result.error),
-                 "throughput window failed: %.220s", worker_error);
+                 "throughput window failed: %.220s", state.error);
         free(state.samples.v);
         return result;
     }
     if (!state.samples.n || !state.completed) {
         snprintf(result.error, sizeof(result.error), "%s",
-                 "no complete transfer samples");
+                 "no verified bytes arrived inside the throughput window");
         free(state.samples.v);
         return result;
     }
@@ -2224,7 +2284,7 @@ static speed_result direction(const cf_options *options,
     result.window_bytes = state.completed;
     result.window_seconds = seconds;
     result.workers = workers;
-    result.request_bytes = chunk;
+    result.request_bytes = state.bytes;
     result.mbps = (double)state.completed * 8.0 / seconds / 1000000.0;
     result.samples = state.samples;
     result.evidence = upload ? "client-observed-complete-body"
@@ -2240,9 +2300,118 @@ static void RTC_API dc_cb(int pc,int dc,void*ptr){(void)pc;loop_ctx*c=ptr;pthrea
 static char*get_sdp(int pc){int n=rtcGetLocalDescription(pc,NULL,0);if(n<=0)return NULL;char*s=malloc((size_t)n);if(!s)return NULL;if(rtcGetLocalDescription(pc,s,n)<0){free(s);return NULL;}return s;}
 static int wait_gather(loop_ctx*c,int pc){double end=mono()+12;pthread_mutex_lock(&c->mu);while(mono()<end){bool done=(pc==c->sender_pc)?c->sender_gathered:c->receiver_gathered;if(done){pthread_mutex_unlock(&c->mu);return 0;}struct timespec ts;clock_gettime(CLOCK_REALTIME,&ts);ts.tv_nsec+=100000000;if(ts.tv_nsec>=1000000000){ts.tv_sec++;ts.tv_nsec-=1000000000;}pthread_cond_timedwait(&c->cv,&c->mu,&ts);}pthread_mutex_unlock(&c->mu);return-1;}
 static char*pct_encode(const char*s){size_t n=strlen(s),cap=n*3+1;char*out=malloc(cap),*p=out;if(!out)return NULL;const char*hex="0123456789ABCDEF";for(size_t i=0;i<n;i++){unsigned char c=(unsigned char)s[i];if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||strchr("-._~",c))*p++=(char)c;else{*p++='%';*p++=hex[c>>4];*p++=hex[c&15];}}*p=0;return out;}
-static int extract_json_string(const char*j,const char*key,char*out,size_t cap){char pat[96];snprintf(pat,sizeof(pat),"\"%s\"",key);const char*p=strstr(j,pat);if(!p)return-1;p=strchr(p+strlen(pat),':');if(!p)return-1;p++;while(*p==' '||*p=='\t')p++;if(*p=='['){p=strchr(p,'\"');}if(*p!='\"')return-1;p++;size_t n=0;while(*p&&*p!='\"'&&n+1<cap){if(*p=='\\'&&p[1])p++;out[n++]=*p++;}out[n]=0;return n?0:-1;}
-static int extract_turn_url(const char*j,char*out,size_t cap){const char*p=j;while((p=strstr(p,"\"turn:"))!=NULL){p++;const char*e=strchr(p,'\"');if(!e)return-1;size_t n=(size_t)(e-p);if(n+1<cap){memcpy(out,p,n);out[n]=0;if(!strstr(out,"transport=")||contains_ci(out,"transport=udp"))return 0;}p=e+1;}return-1;}
-static packet_result loopback(const cf_options*o){packet_result r={0};char url[1024]={0},user[512]={0},pass[512]={0};if(o->turn_url&&o->turn_username&&o->turn_credential){snprintf(url,sizeof(url),"%s",o->turn_url);snprintf(user,sizeof(user),"%s",o->turn_username);snprintf(pass,sizeof(pass),"%s",o->turn_credential);}else{const char*cu=o->turn_credentials_url;char*owned=NULL;if(!cu){owned=join_url(o->server,"/api/turn/credentials",NULL);cu=owned;}buffer b={0};long st=0;if(!cu||http_get_buffer(o,cu,&b,&st,NULL)!=0||st/100!=2||extract_json_string(b.data,"username",user,sizeof(user))||extract_json_string(b.data,"credential",pass,sizeof(pass))||(extract_turn_url(b.data,url,sizeof(url))&&extract_json_string(b.data,"server",url,sizeof(url)))){snprintf(r.reason,sizeof(r.reason),"TURN credentials unavailable");free(owned);free(b.data);return r;}free(owned);free(b.data);}if(strncmp(url,"turn:",5)){if(strstr(url,"://")||strchr(url,'?')){snprintf(r.reason,sizeof(r.reason),"TURN loopback requires a turn: UDP URL");return r;}size_t n=strlen(url);if(n+6>sizeof(url)){snprintf(r.reason,sizeof(r.reason),"TURN URL is too long");return r;}memmove(url+5,url,n+1);memcpy(url,"turn:",5);}if(!strstr(url,"transport="))strncat(url,strchr(url,'?')?"&transport=udp":"?transport=udp",sizeof(url)-strlen(url)-1);char*eu=pct_encode(user),*ep=pct_encode(pass);if(!eu||!ep){free(eu);free(ep);snprintf(r.reason,sizeof(r.reason),"credential encoding failed");return r;}const char*host=url+5;char uri[2048];snprintf(uri,sizeof(uri),"turn:%s:%s@%s",eu,ep,host);free(eu);free(ep);const char*servers[]={uri};rtcConfiguration cfg;memset(&cfg,0,sizeof(cfg));cfg.iceServers=servers;cfg.iceServersCount=1;cfg.iceTransportPolicy=RTC_TRANSPORT_POLICY_RELAY;cfg.disableAutoNegotiation=true;cfg.maxMessageSize=65536;loop_ctx c;memset(&c,0,sizeof(c));pthread_mutex_init(&c.mu,NULL);pthread_cond_init(&c.cv,NULL);c.sender_pc=rtcCreatePeerConnection(&cfg);c.receiver_pc=rtcCreatePeerConnection(&cfg);if(c.sender_pc<0||c.receiver_pc<0)goto fail;rtcSetUserPointer(c.sender_pc,&c);rtcSetUserPointer(c.receiver_pc,&c);rtcSetGatheringStateChangeCallback(c.sender_pc,gather_cb);rtcSetGatheringStateChangeCallback(c.receiver_pc,gather_cb);rtcSetDataChannelCallback(c.receiver_pc,dc_cb);rtcDataChannelInit di;memset(&di,0,sizeof(di));di.reliability.unordered=true;di.reliability.unreliable=true;di.reliability.maxRetransmits=0;c.sender_dc=rtcCreateDataChannelEx(c.sender_pc,"channel",&di);if(c.sender_dc<0)goto fail;rtcSetUserPointer(c.sender_dc,&c);rtcSetOpenCallback(c.sender_dc,open_cb);rtcSetLocalDescription(c.sender_pc,"offer");if(wait_gather(&c,c.sender_pc))goto fail;char*offer=get_sdp(c.sender_pc);if(!offer)goto fail;if(rtcSetRemoteDescription(c.receiver_pc,offer,"offer")<0){free(offer);goto fail;}free(offer);rtcSetLocalDescription(c.receiver_pc,"answer");if(wait_gather(&c,c.receiver_pc))goto fail;char*answer=get_sdp(c.receiver_pc);if(!answer)goto fail;if(rtcSetRemoteDescription(c.sender_pc,answer,"answer")<0){free(answer);goto fail;}free(answer);double end=mono()+15;pthread_mutex_lock(&c.mu);while((!c.sender_open||!c.receiver_open)&&mono()<end){struct timespec ts;clock_gettime(CLOCK_REALTIME,&ts);ts.tv_nsec+=100000000;if(ts.tv_nsec>=1000000000){ts.tv_sec++;ts.tv_nsec-=1000000000;}pthread_cond_timedwait(&c.cv,&c.mu,&ts);}bool opened=c.sender_open&&c.receiver_open;pthread_mutex_unlock(&c.mu);if(!opened)goto fail;for(int i=1;i<=1000;i++){char m[16];snprintf(m,sizeof(m),"%d",i);if(rtcSendMessage(c.sender_dc,m,-1)<0)goto fail;if(i%10==0)sleep_us(10000);}end=mono()+3;while(mono()<end){int got=0;pthread_mutex_lock(&c.mu);for(int i=1;i<=1000;i++)if(c.got[i])got++;pthread_mutex_unlock(&c.mu);if(got==1000)break;sleep_us(25000);}r.sent=1000;pthread_mutex_lock(&c.mu);for(int i=1;i<=1000;i++)if(c.got[i])r.received++;pthread_mutex_unlock(&c.mu);r.lost=r.sent-r.received;r.loss=(double)r.lost*100/r.sent;r.available=true;goto done;
+static bool udp_relay(const char *url)
+{
+    if (!url || strncasecmp(url, "turn:", 5) != 0 || !url[5]) return false;
+    const char *query = strchr(url, '?');
+    return !query || !strcasecmp(query, "?transport=udp");
+}
+
+static const char *relay_url(json_value_t *urls)
+{
+    if (!urls) return NULL;
+    if (urls->type == JSON_STRING && udp_relay(urls->u.string))
+        return urls->u.string;
+    if (urls->type == JSON_ARRAY) {
+        for (json_element_t *e = urls->u.array; e; e = e->next) {
+            if (e->value->type == JSON_STRING && udp_relay(e->value->u.string))
+                return e->value->u.string;
+        }
+    }
+    return NULL;
+}
+
+/* Select credentials and a UDP URL from the same ICE server. A Cloudflare
+ * speedtest credential service may leave the server to the caller. */
+static bool relay_settings(json_value_t *entry, const char *fallback,
+                           const char **url, const char **user, const char **pass)
+{
+    *user = json_get_string(entry, "username");
+    *pass = json_get_string(entry, "credential");
+    if (!*user || !**user || !*pass || !**pass) return false;
+    json_value_t *urls = json_get(entry, "urls");
+    if (!urls) urls = json_get(entry, "servers");
+    *url = relay_url(urls);
+    if (!*url) *url = json_get_string(entry, "server");
+    if (!*url && !urls) *url = fallback;
+    return *url && **url;
+}
+
+static bool read_relay(json_value_t *root, const char *fallback,
+                       const char **url, const char **user, const char **pass)
+{
+    json_value_t *ice = json_get(root, "iceServers");
+    if (ice && ice->type == JSON_ARRAY) {
+        for (json_element_t *e = ice->u.array; e; e = e->next) {
+            if (relay_settings(e->value, NULL, url, user, pass)) return true;
+        }
+        return false;
+    }
+    return relay_settings(ice ? ice : root, fallback, url, user, pass);
+}
+
+static bool loopback_uri(const cf_options *options, char *uri, size_t size,
+                         packet_result *result)
+{
+    const char *url = options->turn_url;
+    const char *user = options->turn_username;
+    const char *pass = options->turn_credential;
+    json_value_t *root = NULL;
+    if (!url || !*url || !user || !*user || !pass || !*pass) {
+        const char *api = options->turn_credentials_url;
+        char *owned = NULL;
+        if (!api || !*api) {
+            if (cloudflare_host(options->server, true)) {
+                snprintf(result->reason, sizeof(result->reason),
+                         "Cloudflare packet loss requires --turn-credentials-url or "
+                         "--turn-url with TURN credentials");
+                return false;
+            }
+            api = owned = join_url(options->server, "/api/turn/credentials", NULL);
+        }
+        buffer body = {0};
+        long status = 0;
+        if (api && http_get_buffer(options, api, &body, &status, NULL) == 0 &&
+            status / 100 == 2 && body.data)
+            root = json_parse(body.data);
+        free(owned);
+        free(body.data);
+        if (!read_relay(root, options->turn_url, &url, &user, &pass)) {
+            snprintf(result->reason, sizeof(result->reason),
+                     "TURN credentials or UDP server unavailable");
+            json_free(root);
+            return false;
+        }
+    }
+
+    if (!strncasecmp(url, "turn:", 5)) url += 5;
+    const char *query = strchr(url, '?');
+    bool valid = false;
+    if (!*url || *url == '?' || strpbrk(url, "/@# \t\r\n") ||
+        !strncasecmp(url, "turns:", 6) || !strncasecmp(url, "stun:", 5) ||
+        (query && strcasecmp(query, "?transport=udp"))) {
+        snprintf(result->reason, sizeof(result->reason), "TURN loopback requires a UDP relay");
+    } else {
+        char *eu = pct_encode(user), *ep = pct_encode(pass);
+        int len = eu && ep ? snprintf(uri, size, "turn:%s:%s@%s%s", eu, ep, url,
+                                      query ? "" : "?transport=udp") : -1;
+        valid = len > 0 && (size_t)len < size;
+        if (!valid)
+            snprintf(result->reason, sizeof(result->reason), "cannot encode TURN credentials");
+        free(eu);
+        free(ep);
+    }
+    json_free(root);
+    return valid;
+}
+
+static packet_result loopback(const cf_options *options)
+{
+    packet_result r = {0};
+    char uri[2048];
+    if (!loopback_uri(options, uri, sizeof(uri), &r)) return r;
+    const char *servers[] = {uri};
+    rtcConfiguration cfg;memset(&cfg,0,sizeof(cfg));cfg.iceServers=servers;cfg.iceServersCount=1;cfg.iceTransportPolicy=RTC_TRANSPORT_POLICY_RELAY;cfg.disableAutoNegotiation=true;cfg.maxMessageSize=65536;loop_ctx c;memset(&c,0,sizeof(c));pthread_mutex_init(&c.mu,NULL);pthread_cond_init(&c.cv,NULL);c.sender_pc=rtcCreatePeerConnection(&cfg);c.receiver_pc=rtcCreatePeerConnection(&cfg);if(c.sender_pc<0||c.receiver_pc<0)goto fail;rtcSetUserPointer(c.sender_pc,&c);rtcSetUserPointer(c.receiver_pc,&c);rtcSetGatheringStateChangeCallback(c.sender_pc,gather_cb);rtcSetGatheringStateChangeCallback(c.receiver_pc,gather_cb);rtcSetDataChannelCallback(c.receiver_pc,dc_cb);rtcDataChannelInit di;memset(&di,0,sizeof(di));di.reliability.unordered=true;di.reliability.unreliable=true;di.reliability.maxRetransmits=0;c.sender_dc=rtcCreateDataChannelEx(c.sender_pc,"channel",&di);if(c.sender_dc<0)goto fail;rtcSetUserPointer(c.sender_dc,&c);rtcSetOpenCallback(c.sender_dc,open_cb);rtcSetLocalDescription(c.sender_pc,"offer");if(wait_gather(&c,c.sender_pc))goto fail;char*offer=get_sdp(c.sender_pc);if(!offer)goto fail;if(rtcSetRemoteDescription(c.receiver_pc,offer,"offer")<0){free(offer);goto fail;}free(offer);rtcSetLocalDescription(c.receiver_pc,"answer");if(wait_gather(&c,c.receiver_pc))goto fail;char*answer=get_sdp(c.receiver_pc);if(!answer)goto fail;if(rtcSetRemoteDescription(c.sender_pc,answer,"answer")<0){free(answer);goto fail;}free(answer);double end=mono()+15;pthread_mutex_lock(&c.mu);while((!c.sender_open||!c.receiver_open)&&mono()<end){struct timespec ts;clock_gettime(CLOCK_REALTIME,&ts);ts.tv_nsec+=100000000;if(ts.tv_nsec>=1000000000){ts.tv_sec++;ts.tv_nsec-=1000000000;}pthread_cond_timedwait(&c.cv,&c.mu,&ts);}bool opened=c.sender_open&&c.receiver_open;pthread_mutex_unlock(&c.mu);if(!opened)goto fail;for(int i=1;i<=1000;i++){char m[16];snprintf(m,sizeof(m),"%d",i);if(rtcSendMessage(c.sender_dc,m,-1)<0)goto fail;if(i%10==0)sleep_us(10000);}end=mono()+3;while(mono()<end){int got=0;pthread_mutex_lock(&c.mu);for(int i=1;i<=1000;i++)if(c.got[i])got++;pthread_mutex_unlock(&c.mu);if(got==1000)break;sleep_us(25000);}r.sent=1000;pthread_mutex_lock(&c.mu);for(int i=1;i<=1000;i++)if(c.got[i])r.received++;pthread_mutex_unlock(&c.mu);r.lost=r.sent-r.received;r.loss=(double)r.lost*100/r.sent;r.available=true;goto done;
 fail:snprintf(r.reason,sizeof(r.reason),"TURN loopback negotiation failed");
 done:if(c.sender_dc>0)rtcDeleteDataChannel(c.sender_dc);if(c.receiver_dc>0)rtcDeleteDataChannel(c.receiver_dc);if(c.sender_pc>0)rtcDeletePeerConnection(c.sender_pc);if(c.receiver_pc>0)rtcDeletePeerConnection(c.receiver_pc);pthread_cond_destroy(&c.cv);pthread_mutex_destroy(&c.mu);return r;}
 #else
@@ -2571,6 +2740,15 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
         fprintf(stderr, "netspeed: failed to initialize libcurl\n");
         return 1;
     }
+    /* Keep the probe connection separate from all throughput handles. */
+    atomic_bool rate_limited = false;
+    options.rate_limited = &rate_limited;
+    cf_http_session probes, pool[CF_MAX_WORKERS] = {0};
+    cf_http_session_init(&probes, &options);
+    if (!probes.easy) {
+        curl_global_cleanup();
+        return 1;
+    }
     options.started_ms = timing_now_ms();
     options.started = mono();
     options.deadline = options.started + (double)options.timeout_ms / 1000.0;
@@ -2582,10 +2760,15 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
         bool netspeed = false;
         bool incompatible = false;
         bool cloudflare = false;
-        if (probe_provider(&options, &netspeed, &incompatible, &cloudflare) != 0 ||
+        if (probe_provider(&probes, &netspeed, &incompatible, &cloudflare) != 0 ||
             netspeed || incompatible || !cloudflare) {
             ns_progress_stop();
+            cf_http_session_cleanup(&probes);
             curl_global_cleanup();
+            if (atomic_load(&rate_limited)) {
+                fprintf(stderr, "netspeed: %s\n", CF_RATE_LIMIT);
+                return 1;
+            }
             setenv("NETSPEED_SELECTED_PROVIDER", "netspeed", 1);
             return -1;
         }
@@ -2600,11 +2783,12 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
     }
     cf_transport transport;
     char transport_error[512] = {0};
-    int transport_status = probe_transport(&options, &transport,
+    int transport_status = probe_transport(&probes, &transport,
                                            transport_error,
                                            sizeof(transport_error));
     if (transport_status != CF_OK) {
         ns_progress_stop();
+        cf_http_session_cleanup(&probes);
         fprintf(stderr, "netspeed: %s\n", transport_error);
         curl_global_cleanup();
         return transport_status == CF_CONTROL_ERROR ? 2 : 1;
@@ -2619,7 +2803,7 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
         putchar('\n');
         ns_progress_resume("idle latency");
     }
-    latency_result latency = idle_latency(&options, &transport);
+    latency_result latency = idle_latency(&probes, &transport);
     if (options.text_mode) {
         ns_progress_pause();
         cf_rtt("Idle RTT", &latency, latency.median);
@@ -2634,7 +2818,8 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
     speed_result download = {0};
     speed_result upload = {0};
     if (!options.upload_only) {
-        download = direction(&options, &transport, false, &download_loaded);
+        download = direction(&probes, pool, &transport, false, latency.median,
+                             &download_loaded);
     }
     if (options.text_mode) {
         ns_progress_pause();
@@ -2642,7 +2827,8 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
         ns_progress_resume(options.download_only ? "finishing" : "upload");
     }
     if (!options.download_only) {
-        upload = direction(&options, &transport, true, &upload_loaded);
+        upload = direction(&probes, pool, &transport, true, latency.median,
+                           &upload_loaded);
     }
 
     if (options.text_mode) {
@@ -2652,10 +2838,14 @@ int ns_cloudflare_dispatch(int *argc, char ***argv)
         putchar('\n');
         ns_progress_resume(options.skip_packet ? "finishing" : "packet path");
     }
+    for (int index = 0; index < CF_MAX_WORKERS; index++)
+        cf_http_session_cleanup(&pool[index]);
+    cf_http_session_cleanup(&probes);
     packet_result packet;
-    if (options.skip_packet) {
+    if (options.skip_packet || atomic_load(&rate_limited)) {
         memset(&packet, 0, sizeof(packet));
-        snprintf(packet.reason, sizeof(packet.reason), "%s", "skipped by request");
+        snprintf(packet.reason, sizeof(packet.reason), "%s",
+                 options.skip_packet ? "skipped by request" : "skipped after " CF_RATE_LIMIT);
     } else {
         packet = loopback(&options);
     }
